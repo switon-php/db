@@ -10,7 +10,8 @@ use Switon\Eventing\Attribute\EventLevel;
 use Switon\Eventing\Severity;
 
 /**
- * DB transaction rollback event.
+ * Emitted after the client completes an outermost rollback, including a rollback-only commit.
+ * Connection cleanup after a failed commit does not emit this event.
  *
  * Log category: <code>switon.db.rollback</code>.
  *

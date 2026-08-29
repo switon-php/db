@@ -32,6 +32,21 @@ class ConnectionTest extends TestCase
         return $connection;
     }
 
+    public function testSqliteReportsFailedReadsAndWritesAsDbExceptions(): void
+    {
+        $factory = $this->createConnectionForTesting();
+        $connection = $factory(['uri' => 'sqlite::memory:', 'owner' => $this->poolOwner]);
+        foreach (['query' => 'SELECT * FROM missing_table', 'execute' => 'DELETE FROM missing_table'] as $method => $sql) {
+            try {
+                $connection->$method($sql);
+                $this->fail("Expected $method to report the missing table");
+            } catch (\Switon\Db\Exception $e) {
+                $this->assertStringContainsString('missing_table', $e->getMessage());
+            }
+        }
+        $this->assertTrue($connection->ping());
+    }
+
     /**
      * Test that __invoke() creates MySQL adapter from URI.
      */

@@ -4,36 +4,35 @@ declare(strict_types=1);
 
 namespace Switon\Db;
 
+use Switon\Core\Attribute\AiEntry;
+
 /**
  * Contract for direct SQL execution, prefixed CRUD, and local transaction control in DB clients.
  *
- * Use this API in application services. It applies table prefixes, named-parameter binding,
- * read/write routing, and transient-client transaction pinning automatically.
+ * CRUD methods apply the configured prefix to their table argument. In complete SQL
+ * statements passed to <code>fetchAll()</code> or <code>execute*</code>, supply the full table name.
+ * Adapters translate <code>[name]</code> into driver-specific identifier quoting.
  *
- * Raw SQL identifiers can use <code>[name]</code> notation; adapters convert it to
- * driver-specific quoting.
- *
- * Guidance: Prefer ORM repositories and entity managers for routine domain persistence; use this API for raw SQL, infrastructure queries, or ORM escape hatches.
+ * Guidance: Prefer ORM repositories for domain persistence. Use a transient client for a local transaction.
  *
  * Road-signs:
- * - EntityManager/Repository are the usual business-layer entrypoints
- * - fetchAll()/execute* for direct SQL
- * - insert()/update()/upsert()/delete() for prefixed CRUD
- * - getTransient()/begin()/commit()/rollback() for connection-pinned local transactions
- * - getMetadata()/getTables()/buildSql() for inspection and builders
- * - TransactionManagerInterface for ORM transaction scopes
+ * - fluent queries / joins / pagination: QueryInterface
+ * - entity persistence: RepositoryInterface / EntityManagerInterface
+ * - transactions across repositories: TransactionManagerInterface
+ * - named database connections: NamedLookupInterface
+ * - atomic field updates: SqlFragmentInterface / Increment
  *
+ * @see \Switon\Db\SqlFragmentInterface
+ * @see \Switon\Db\Fragment\Increment
+ * @see \Switon\Orm\RepositoryInterface
  * @see \Switon\Db\Client
  * @see \Switon\Di\NamedLookupInterface
  * @see \Switon\Orm\EntityManagerInterface
  * @see \Switon\Query\QueryInterface
  * @see \Switon\Query\Query::execute()
- * @see \Switon\Db\ClientInterface::fetchAll()
- * @see \Switon\Db\ClientInterface::buildSql()
- * @see \Switon\Orm\EntityManager Typical consumer
- * @see \Switon\Query\Query Typical consumer
- * @see \Switon\Db\TransactionManagerInterface
+ * @see \Switon\Orm\TransactionManagerInterface
  */
+#[AiEntry('db', 'database', 'sql')]
 interface ClientInterface
 {
     /**
@@ -122,6 +121,18 @@ interface ClientInterface
      * @throws \Switon\Db\Exception On database errors
      */
     public function insert(string $table, array $record, bool $fetchInsertId = false): int|string;
+
+    /**
+     * Insert a batch into a prefixed table in one statement.
+     *
+     * The first record defines the columns. Missing values in later records
+     * become SQL NULL. Additional keys in those records are ignored.
+     *
+     * @param array<int, array<string, mixed>> $records Rows keyed by column name
+     *
+     * @return int Affected rows, or zero for an empty batch
+     */
+    public function bulkInsert(string $table, array $records): int;
 
     /**
      * Insert records using custom SQL fragment.
@@ -228,6 +239,9 @@ interface ClientInterface
      *
      * Supported on transient clients returned by {@see self::getTransient()}.
      * Use <code>getTransient('default')</code> for transactional writes.
+     * Nested calls share one physical transaction without savepoints.
+     * Destroying the client with an open transaction propagates any cleanup failure.
+     * Successful cleanup raises {@see \Switon\Db\Exception\TransactionNotClosedException}.
      *
      * @throws \Switon\Db\Exception On transaction start failure
      */
@@ -244,11 +258,11 @@ interface ClientInterface
      * Rollback the current transaction.
      *
      * Supported on transient clients. Calling rollback without an active
-     * transaction is a no-op.
+     * transaction is a no-op. An inner rollback makes the outer transaction rollback-only.
      *
      * @throws \Switon\Db\Exception On database rollback errors
      *
-     * @see TransactionManagerInterface::rollback() For ORM-level transaction rollback
+     * @see \Switon\Orm\TransactionManagerInterface::rollback() For ORM-level transaction rollback
      */
     public function rollback(): void;
 
@@ -256,7 +270,7 @@ interface ClientInterface
      * Commit the current transaction.
      *
      * Supported on transient clients. Commits when transaction nesting level
-     * reaches zero.
+     * reaches zero. After an inner rollback, the outer commit rolls back and throws.
      *
      * @throws \Switon\Db\Exception\NoActiveTransactionException If no active transaction
      * @throws \Switon\Db\Exception On database commit errors
@@ -308,8 +322,9 @@ interface ClientInterface
     /**
      * Create transient client with dedicated connection.
      *
-     * Transient clients pin a dedicated pooled connection for their lifetime.
-     * Transaction APIs are intended for transient clients.
+     * Each call borrows a new connection, even on a transient client. Reuse the returned
+     * client for all statements in one transaction. Both `slave` and `auto` fall back
+     * to `default` when no replica is configured.
      *
      * @param string $type Pool type: 'default', 'slave', or 'auto' (auto uses slave if available; not suitable for transactions)
      *
@@ -338,9 +353,9 @@ interface ClientInterface
     public function allocateIds(string $table, string $primaryKey, int $count): array;
 
     /**
-     * Close database connection and clean up resources.
+     * Abort outstanding work on this client.
      *
-     * Rolls back uncommitted transaction state and releases held resources.
+     * Rolls back all open levels. A transient keeps its pool slot until destruction.
      *
      * @throws \Switon\Db\Exception On connection close errors (rare)
      */

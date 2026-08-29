@@ -28,24 +28,28 @@ use function count;
 use function explode;
 use function gettype;
 use function implode;
+use function in_array;
 use function is_array;
 use function is_bool;
 use function is_int;
 use function is_scalar;
 use function is_string;
 use function microtime;
+use function preg_match;
+use function serialize;
 use function str_starts_with;
 
 /**
  * Base PDO-backed connection for DB adapters.
  *
- * Provides lazy connection, statement caching, retry-once behavior, and DB events.
+ * Provides lazy connections and cached statements. Only queries outside a transaction
+ * and transaction starts can retry once on a lost connection. Writes are never replayed.
  *
  * Guidance: Keep adapter-specific behavior in subclasses; use this base for shared PDO execution, retry, and bind normalization only.
  *
  * Road-signs:
  * - getPdo() opens the lazy connection and dispatches connect events
- * - execute()/query() normalize binds and reuse prepared statements
+ * - execute()/query() reuse statements only for matching SQL and normalized parameter keys
  * - convertQuotes() stays adapter-specific in subclasses
  * - upsert() falls back to SELECT plus INSERT/UPDATE when no native syntax exists
  * - close() resets transaction and prepared-statement state
@@ -57,7 +61,7 @@ use function str_starts_with;
  */
 abstract class AbstractConnection implements ConnectionInterface
 {
-    /** Maximum number of cached prepared statements per connection instance (small LRU cap). */
+    /** Maximum number of cached prepared statements per connection instance (insertion order). */
     protected const int MAX_PREPARED_STATEMENTS = 8;
 
     #[Autowired] protected ClientInterface $owner;
@@ -82,6 +86,9 @@ abstract class AbstractConnection implements ConnectionInterface
 
     public function __construct()
     {
+        if (isset($this->uri) && preg_match('#[?&]readonly=1(?:&|$)#', $this->uri)) {
+            $this->readonly = true;
+        }
         $this->options[PDO::ATTR_ERRMODE] = PDO::ERRMODE_EXCEPTION;
         $this->options[PDO::ATTR_EMULATE_PREPARES] = $this->emulate_prepares;
     }
@@ -111,8 +118,14 @@ abstract class AbstractConnection implements ConnectionInterface
         return $value->sql;
     }
 
+    protected function connectionLost(PDOException $error): bool
+    {
+        return str_starts_with((string)($error->errorInfo[0] ?? $error->getCode()), '08')
+            || in_array($error->errorInfo[1] ?? null, [2006, 2013], true);
+    }
+
     /**
-     * Runs an operation once, reconnects on failure, and retries exactly once.
+     * Retry a query or transaction start once on a lost connection.
      *
      * @template T
      *
@@ -126,6 +139,9 @@ abstract class AbstractConnection implements ConnectionInterface
         try {
             return $operation();
         } catch (PDOException $firstException) {
+            if (!$this->connectionLost($firstException)) {
+                DbException::raise($firstException, $context);
+            }
             try {
                 $this->close();
                 return $operation();
@@ -156,6 +172,7 @@ abstract class AbstractConnection implements ConnectionInterface
         ?callable $quoteExpression = null,
     ): array {
         $quoteExpression ??= fn (string $expression): string => $this->convertQuotes($expression);
+        $bindSuffix = $bindSuffix !== '' ? $bindSuffix : '_';
 
         $updates = [];
         foreach ($updateFieldValues as $key => $value) {
@@ -164,15 +181,23 @@ abstract class AbstractConnection implements ConnectionInterface
                 continue;
             }
 
-            if (is_int($key)) {
-                $updates[] = $quoteField($field) . "=:{$field}{$bindSuffix}";
-                $bind["{$field}{$bindSuffix}"] = $insertFieldValues[$field];
-            } elseif ($this->isUpsertExpression($value)) {
+            if ($this->isUpsertExpression($value)) {
                 $updates[] = $quoteExpression($this->getUpsertExpression($value));
-            } else {
-                $updates[] = $quoteField($key) . "=:{$key}{$bindSuffix}";
-                $bind["{$key}{$bindSuffix}"] = $value;
+                foreach ($value->bind as $name => $parameter) {
+                    if (array_key_exists($name, $bind) && $bind[$name] !== $parameter) {
+                        DbException::raise('Upsert fragment bind "{param}" conflicts with another parameter', ['param' => $name]);
+                    }
+                    $bind[$name] = $parameter;
+                }
+                continue;
             }
+
+            $param = $field . $bindSuffix;
+            while (array_key_exists($param, $bind)) {
+                $param .= $bindSuffix;
+            }
+            $updates[] = $quoteField($field) . "=:$param";
+            $bind[$param] = is_int($key) ? $insertFieldValues[$field] : $value;
         }
 
         return [$updates, $bind];
@@ -205,7 +230,7 @@ abstract class AbstractConnection implements ConnectionInterface
             // Ensure we are checking a real, active connection.
             // If no PDO instance exists yet, attempt to establish one via getPdo().
             $pdo = $this->pdo ?? $this->getPdo();
-            $pdo->query("SELECT 'PING'")?->fetchAll();
+            $pdo->query("SELECT 'PING'")->fetchAll();
 
             return true;
         } catch (Throwable) {
@@ -231,7 +256,7 @@ abstract class AbstractConnection implements ConnectionInterface
                 $params = [$dsn, $this->username, $this->password, $this->options];
                 $this->pdo = $pdo = $this->maker->make(PDO::class, $params);
             } catch (PDOException $e) {
-                $code = $e->getCode();
+                $code = (int)$e->getCode();
                 ConnectionException::raise('Database connection failed for "{dsn}": {error}', ['dsn' => $dsn, 'error' => $e->getMessage()], $code, $e);
             }
 
@@ -252,20 +277,10 @@ abstract class AbstractConnection implements ConnectionInterface
         return implode('.', $list);
     }
 
-    /**
-     * Returns a cached prepared statement (LRU-evicted when cache is full).
-     *
-     * @throws PDOException
-     */
+    /** Prepares a statement on a cache miss. */
     protected function getPrepared(string $sql): PDOStatement
     {
-        if (!isset($this->prepared[$sql])) {
-            if (count($this->prepared) >= self::MAX_PREPARED_STATEMENTS) {
-                array_shift($this->prepared);
-            }
-            return $this->prepared[$sql] = $this->getPdo()->prepare($sql);
-        }
-        return $this->prepared[$sql];
+        return $this->getPdo()->prepare($sql);
     }
 
     /**
@@ -280,8 +295,6 @@ abstract class AbstractConnection implements ConnectionInterface
      */
     protected function executeInternal(string $sql, array $bind): PDOStatement
     {
-        $statement = $this->getPrepared($sql);
-
         $tr = [];
         foreach ($bind as $parameter => $value) {
             // Convert value based on type
@@ -295,13 +308,28 @@ abstract class AbstractConnection implements ConnectionInterface
 
             // Handle parameter naming (positional vs named)
             if (is_int($parameter)) {
-                $tr[$parameter + 1] = $value;
+                $tr[$parameter] = $value;
             } else {
                 $tr[str_starts_with($parameter, ':') ? $parameter : ':' . $parameter] = $value;
             }
         }
 
-        $statement->execute($tr);
+        // SQLite retains previously bound values when a later execution omits a key.
+        $cacheKey = serialize(array_keys($tr)) . $sql;
+        if (!isset($this->prepared[$cacheKey])) {
+            if (count($this->prepared) >= self::MAX_PREPARED_STATEMENTS) {
+                array_shift($this->prepared);
+            }
+            $this->prepared[$cacheKey] = $this->getPrepared($sql);
+        }
+        $statement = $this->prepared[$cacheKey];
+        try {
+            $statement->execute($tr);
+        } catch (PDOException $e) {
+            // SQLite can leave a statement unusable after a constraint violation.
+            unset($this->prepared[$cacheKey]);
+            throw $e;
+        }
 
         $this->last_heartbeat = microtime(true);
 
@@ -311,26 +339,21 @@ abstract class AbstractConnection implements ConnectionInterface
     public function execute(string $sql, array $bind = [], bool $has_insert_id = false): int
     {
         if ($this->readonly) {
-            ReadonlyException::raise('Cannot execute write operation on readonly connection "{uri}"', ['uri' => $this->uri]);
+            ReadonlyException::raise('Cannot execute write operation on readonly connection');
         }
 
         $sql = $this->convertQuotes($sql);
 
-        $operation = function () use ($sql, $bind, $has_insert_id): int {
+        try {
             $rows = $bind ? $this->executeInternal($sql, $bind)->rowCount() : $this->getPdo()->exec($sql);
-
             return $has_insert_id ? (int)$this->getPdo()->lastInsertId() : $rows;
-        };
-
-        if ($this->in_transaction) {
-            try {
-                return $operation();
-            } catch (PDOException $exception) {
-                DbException::raise($exception, ['sql' => $sql, 'bind' => $bind]);
+        } catch (PDOException $exception) {
+            // A lost reply cannot tell us whether the server applied the write.
+            if (!$this->in_transaction && $this->connectionLost($exception)) {
+                $this->close();
             }
+            DbException::raise($exception, ['sql' => $sql, 'bind' => $bind]);
         }
-
-        return $this->retryOnce($operation, ['sql' => $sql, 'bind' => $bind]);
     }
 
     public function query(string $sql, array $bind = [], int $mode = PDO::FETCH_ASSOC): array
@@ -360,16 +383,19 @@ abstract class AbstractConnection implements ConnectionInterface
             $dsn = $this->dsn;
             $uri = $this->uri;
             $pdo = $this->pdo;
-            $this->eventDispatcher->dispatch(new DbClose($this, $dsn, $uri, $pdo));
+            try {
+                $this->eventDispatcher->dispatch(new DbClose($this, $dsn, $uri, $pdo));
 
-            if ($this->in_transaction) {
+                if ($this->in_transaction) {
+                    $this->in_transaction = false;
+                    $this->eventDispatcher->dispatch(new DbAbnormal($this, $dsn, $uri, $pdo));
+                }
+            } finally {
                 $this->in_transaction = false;
-                $this->eventDispatcher->dispatch(new DbAbnormal($this, $dsn, $uri, $pdo));
+                $this->pdo = null;
+                $this->last_heartbeat = null;
+                $this->prepared = [];
             }
-
-            $this->pdo = null;
-            $this->last_heartbeat = null;
-            $this->prepared = [];
         }
     }
 
@@ -382,7 +408,7 @@ abstract class AbstractConnection implements ConnectionInterface
     public function begin(): void
     {
         if ($this->readonly) {
-            ReadonlyException::raise('Cannot begin transaction on readonly connection "{uri}"', ['uri' => $this->uri]);
+            ReadonlyException::raise('Cannot begin transaction on readonly connection');
         }
 
         $this->retryOnce(function (): void {
@@ -392,14 +418,42 @@ abstract class AbstractConnection implements ConnectionInterface
 
     public function rollback(): void
     {
+        try {
+            $this->pdo?->rollBack();
+        } catch (PDOException $e) {
+            try {
+                $this->close();
+            } catch (Throwable) {
+                // Discard the connection without masking the original rollback failure.
+            }
+            throw $e;
+        }
         $this->in_transaction = false;
-        $this->pdo?->rollBack();
     }
 
     public function commit(): void
     {
+        try {
+            $this->pdo?->commit();
+        } catch (PDOException $e) {
+            // A deferred constraint can reject COMMIT while PDO still holds the transaction.
+            try {
+                if ($this->pdo->inTransaction()) {
+                    $this->rollback();
+                } else {
+                    $this->in_transaction = false;
+                }
+            } catch (Throwable) {
+                // Discard an uncertain connection without masking the original COMMIT failure.
+                try {
+                    $this->close();
+                } catch (Throwable) {
+                    // close() clears the connection even when a listener fails.
+                }
+            }
+            throw $e;
+        }
         $this->in_transaction = false;
-        $this->pdo?->commit();
     }
 
     public function isInTransaction(): bool

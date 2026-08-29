@@ -27,11 +27,13 @@ use Switon\Db\Event\DbUpserted;
 use Switon\Db\Event\DbUpserting;
 use Switon\Db\Exception as DbException;
 use Switon\Db\Exception\NoActiveTransactionException;
+use Switon\Db\Exception\TransactionNotClosedException;
 use Switon\Db\Exception\TransientClientException;
 use Switon\Db\Exception\UnsafeOperationException;
 use Switon\Pooling\PoolGuard;
 use Switon\Pooling\PoolManagerInterface;
 
+use function array_first;
 use function array_keys;
 use function count;
 use function implode;
@@ -67,7 +69,7 @@ use function substr;
  * @see \Switon\Db\ClientInterface::buildSql()
  * @see \Switon\Db\ClientInterface::getTransient()
  * @see \Switon\Db\Exception
- * @see \Switon\Db\TransactionManagerInterface
+ * @see \Switon\Orm\TransactionManagerInterface
  * @see \Switon\Orm\EntityManagerInterface
  * @see \Switon\Query\Query::execute()
  * @see \Switon\Db\Event\AbstractDbExecuting
@@ -100,6 +102,8 @@ class Client implements ClientInterface
     protected bool $has_slave = false;
     protected ?ConnectionInterface $connection = null;
     protected int $transaction_level = 0;
+    // Nested scopes share one physical transaction. An inner rollback vetoes commit.
+    protected bool $rollbackOnly = false;
     /** @var PoolGuard<Client, ConnectionInterface>|null Pool guard for transient clients; non-null means this instance pins a dedicated connection. */
     protected ?PoolGuard $guard = null;
 
@@ -142,6 +146,7 @@ class Client implements ClientInterface
         $transient->guard = $this->poolManager->guard($base, $base->timeout, $type);
         $transient->connection = $transient->guard->resource;
         $transient->transaction_level = 0;
+        $transient->rollbackOnly = false;
 
         return $transient;
     }
@@ -325,16 +330,7 @@ class Client implements ClientInterface
         return $this->executeInsertInternal($sql, $record, $fetchInsertId);
     }
 
-    /**
-     * Inserts multiple records using one INSERT statement.
-     *
-     * All records should share the same field keys.
-     *
-     * @param string $table Table name (prefix will be automatically applied)
-     * @param array<int, array<string, mixed>> $records Array of records to insert, each record is an associative array
-     *
-     * @return int Number of affected rows (typically equal to count of records); returns 0 when $records is empty
-     */
+    /** {@inheritDoc} */
     public function bulkInsert(string $table, array $records): int
     {
         $table = $this->wrapTableName($table);
@@ -565,7 +561,7 @@ class Client implements ClientInterface
                 $this->connection = null;
 
                 $message = 'Failed to begin database transaction: ' . $exception->getMessage();
-                DbException::raise($message, [], $exception->getCode(), $exception);
+                DbException::raise($message, [], (int)$exception->getCode(), $exception);
             }
         } else {
             $this->transaction_level++;
@@ -587,19 +583,20 @@ class Client implements ClientInterface
             TransientClientException::raise('Cannot call rollback(): this client is not transient. Call getTransient() first to get a connection-pinned client.');
         }
 
-        $this->transaction_level--;
-
-        if ($this->transaction_level === 0) {
-            try {
-                $this->connection?->rollback();
-            } catch (PDOException $exception) {
-                $message = 'Failed to rollback database transaction: ' . $exception->getMessage();
-                DbException::raise($message, [], $exception->getCode(), $exception);
-            } finally {
-                $this->connection = null;
-                $this->eventDispatcher->dispatch(new DbRollback($this));
-            }
+        if (--$this->transaction_level > 0) {
+            $this->rollbackOnly = true;
+            return;
         }
+
+        $this->rollbackOnly = false;
+        try {
+            $this->connection?->rollback();
+        } catch (PDOException $exception) {
+            DbException::raise('Failed to rollback database transaction: {message}', ['message' => $exception->getMessage()], (int)$exception->getCode(), $exception);
+        } finally {
+            $this->connection = null;
+        }
+        $this->eventDispatcher->dispatch(new DbRollback($this));
     }
 
     public function commit(): void
@@ -612,18 +609,23 @@ class Client implements ClientInterface
             TransientClientException::raise('Cannot call commit(): this client is not transient. Call getTransient() first to get a connection-pinned client.');
         }
 
-        $this->transaction_level--;
-
-        if ($this->transaction_level === 0) {
-            try {
-                $this->connection?->commit();
-            } catch (PDOException $exception) {
-                DbException::raise('Failed to commit database transaction: {message}', ['message' => $exception->getMessage()], $exception->getCode(), $exception);
-            } finally {
-                $this->connection = null;
-                $this->eventDispatcher->dispatch(new DbCommit($this));
-            }
+        if ($this->transaction_level === 1 && $this->rollbackOnly) {
+            $this->rollback();
+            DbException::raise('Cannot commit after an inner rollback. The entire transaction was rolled back.');
         }
+
+        if (--$this->transaction_level > 0) {
+            return;
+        }
+
+        try {
+            $this->connection?->commit();
+        } catch (PDOException $exception) {
+            DbException::raise('Failed to commit database transaction: {message}', ['message' => $exception->getMessage()], (int)$exception->getCode(), $exception);
+        } finally {
+            $this->connection = null;
+        }
+        $this->eventDispatcher->dispatch(new DbCommit($this));
     }
 
     public function getTables(?string $schema = null): array
@@ -675,18 +677,23 @@ class Client implements ClientInterface
 
     public function close(): void
     {
-        if ($this->connection) {
-            if ($this->transaction_level !== 0) {
-                $this->transaction_level = 0;
-                try {
-                    $this->connection->rollback();
-                } finally {
-                    if (!$this->guard) {
-                        $this->poolManager->release($this, $this->connection);
-                    }
-                }
+        if ($this->transaction_level !== 0) {
+            $this->transaction_level = 1;
+            $this->rollback();
+        }
+        $this->connection = null;
+    }
+
+    /** Report a missing commit or rollback before the next borrower uses this slot. */
+    public function __destruct()
+    {
+        if ($this->transaction_level !== 0) {
+            try {
+                $this->close();
+            } finally {
+                $this->guard = null;
             }
-            $this->connection = null;
+            TransactionNotClosedException::raise('Transient DB client destroyed with an open transaction. Call commit() or rollback() before releasing it.');
         }
     }
 

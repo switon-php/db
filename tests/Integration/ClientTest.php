@@ -2038,12 +2038,12 @@ class ClientTest extends TestCase
         $this->assertIsInt($result);
         // Verify SqlFragmentInterface was processed (expression should be in update values)
         $this->assertNotEmpty($connection->executedBind);
-        $this->assertArrayHasKey('extra', $connection->executedBind[0]['insert']);
-        $this->assertSame('value', $connection->executedBind[0]['insert']['extra']);
+        $this->assertSame(['id' => 1, 'name' => 'John'], $connection->executedBind[0]['insert']);
         $updateValues = $connection->executedBind[0]['update'];
         $this->assertArrayHasKey('counter', $updateValues);
         $this->assertInstanceOf(UpsertExpression::class, $updateValues['counter']);
         $this->assertStringContainsString('counter', $updateValues['counter']->sql);
+        $this->assertSame(['extra' => 'value'], $updateValues['counter']->bind);
     }
 
     /**
@@ -2266,7 +2266,11 @@ class ClientTest extends TestCase
         $this->expectExceptionMessage('Cannot call allocateIds() within a transaction');
 
         // This should throw exception
-        $transient->allocateIds('test_table', 'id', 5);
+        try {
+            $transient->allocateIds('test_table', 'id', 5);
+        } finally {
+            $transient->rollback();
+        }
     }
 
     /**
@@ -2406,7 +2410,7 @@ class ClientTest extends TestCase
     }
 
     /**
-     * Test bulkInsert with missing fields uses null.
+     * The first record fixes the column set for the entire batch.
      */
     public function testBulkInsertWithMissingFieldsUsesNull(): void
     {
@@ -2420,14 +2424,17 @@ class ClientTest extends TestCase
 
         $records = [
             ['name' => 'Alice', 'email' => 'alice@example.com'],
-            ['name' => 'Bob'], // Missing 'email' field
+            ['name' => 'Bob', 'nickname' => 'B'],
         ];
 
         $result = $client->bulkInsert('users', $records);
         $this->assertSame(2, $result);
 
         $bind = $connection->executedBind[0];
-        $this->assertNull($bind['email_1']); // Missing field should be null
+        $this->assertArrayHasKey('email_1', $bind);
+        $this->assertNull($bind['email_1']);
+        $this->assertArrayNotHasKey('nickname_1', $bind);
+        $this->assertStringNotContainsString('nickname', $connection->executedSql[0]);
     }
 
     /**

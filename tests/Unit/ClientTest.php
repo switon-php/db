@@ -239,7 +239,11 @@ class ClientTest extends TestCase
         // Act & Assert
 
         $this->expectException(\Switon\Db\Exception::class);
-        $transient->allocateIds('users', 'id', 10);
+        try {
+            $transient->allocateIds('users', 'id', 10);
+        } finally {
+            $transient->rollback();
+        }
     }
 
     public function testUpdateBySqlAppliesPrefixAndDelegatesToExecuteUpdate(): void
@@ -998,6 +1002,7 @@ class ClientTest extends TestCase
         // Assert
 
         $this->assertTrue($transient->inTransaction());
+        $transient->close();
     }
 
     public function testCommitNestedTransactionDoesNotCommitUntilLevelZero(): void
@@ -1051,6 +1056,31 @@ class ClientTest extends TestCase
             $transient->commit();
         } finally {
             $this->assertFalse($transient->inTransaction());
+        }
+    }
+
+    public function testDestructorReportsRollbackFailureBeforeUnclosedTransaction(): void
+    {
+        // A recording dispatcher would retain the transient through DbBegin.
+        $this->container->set(EventDispatcherInterface::class, new class implements EventDispatcherInterface {
+            public function dispatch(object $event): object
+            {
+                return $event;
+            }
+        });
+        $client = $this->createClientWithConfig(new PoolConfiguration(1.0, '', false));
+        $connection = $this->createMock(ConnectionInterface::class);
+        $failure = new PDOException('rollback failed');
+        $connection->expects($this->once())->method('rollback')->willThrowException($failure);
+        $this->poolManager->method('guard')->willReturn(new PoolGuard($this->poolManager, $client, $connection, 'default'));
+        $transient = $client->getTransient();
+        $transient->begin();
+
+        try {
+            unset($transient);
+            $this->fail('Expected the rollback failure on destruction');
+        } catch (\Switon\Db\Exception $exception) {
+            $this->assertSame($failure, $exception->getPrevious());
         }
     }
 

@@ -49,6 +49,11 @@ class StubDbClient implements ClientInterface
         return 0;
     }
 
+    public function bulkInsert(string $table, array $records): int
+    {
+        return 0;
+    }
+
     public function insertBySql(string $table, string $sql, array $bind = []): int
     {
         return 0;

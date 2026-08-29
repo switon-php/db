@@ -8,9 +8,18 @@ use PDO;
 use PDOException;
 use PDOStatement;
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\Attributes\RequiresPhpExtension;
+use RuntimeException;
+use Switon\Db\Event\DbAbnormal;
+use Switon\Db\Event\DbClose;
 use PHPUnit\Framework\MockObject\MockObject;
 use Psr\EventDispatcher\EventDispatcherInterface;
+use Switon\Core\Exception\DsnFormatException;
 use Switon\Core\MakerInterface;
+use Switon\Db\Connection\Adapter\Mssql;
+use Switon\Db\Connection\Adapter\Mysql;
+use Switon\Db\Connection\Adapter\Pgsql;
 use Switon\Db\Event\DbConnected;
 use Switon\Db\Event\DbConnecting;
 use Switon\Db\Exception\ConnectionException;
@@ -43,6 +52,103 @@ class AbstractConnectionTest extends TestCase
             $this->maker,
             'test://localhost/test'
         );
+    }
+
+    #[RequiresPhpExtension('pdo_sqlite')]
+    public function testRepeatedQueryDoesNotReuseOmittedParameters(): void
+    {
+        $this->connection->setPdo(new PDO('sqlite::memory:'));
+        $sql = 'SELECT :a AS first_value, :b AS second_value';
+        $this->connection->query($sql, ['a' => 'old', 'b' => 'secret']);
+
+        $rows = $this->connection->query($sql, ['a' => 'new']);
+
+        $this->assertSame([['first_value' => 'new', 'second_value' => null]], $rows);
+    }
+
+    public function testCommitPreservesOriginalFailureWhenRollbackFails(): void
+    {
+        $failure = new PDOException('Commit failed');
+        $pdo = $this->createMock(PDO::class);
+        $pdo->method('beginTransaction')->willReturn(true);
+        $pdo->method('commit')->willThrowException($failure);
+        $pdo->method('inTransaction')->willReturn(true);
+        $pdo->expects($this->once())->method('rollBack')->willThrowException(new PDOException('Rollback failed'));
+        $this->connection->setPdo($pdo);
+        $this->connection->begin();
+
+        try {
+            $this->connection->commit();
+            $this->fail('Expected the original commit failure');
+        } catch (PDOException $exception) {
+            $this->assertSame($failure, $exception);
+        }
+        $this->assertFalse($this->connection->isInTransaction());
+    }
+
+    public static function closeEvents(): iterable
+    {
+        yield [DbClose::class];
+        yield [DbAbnormal::class];
+    }
+
+    #[DataProvider('closeEvents')]
+    #[RequiresPhpExtension('pdo_sqlite')]
+    public function testCloseDiscardsConnectionWhenListenerFails(string $eventClass): void
+    {
+        $failure = new RuntimeException('Listener failed');
+        $this->eventDispatcher->method('dispatch')->willReturnCallback(
+            static fn (object $event): object => $event instanceof $eventClass ? throw $failure : $event
+        );
+        $this->connection->setPdo(new PDO('sqlite::memory:'));
+        $this->connection->begin();
+        $this->connection->query('SELECT :value', ['value' => 1]);
+
+        try {
+            $this->connection->close();
+            $this->fail('Expected the listener failure');
+        } catch (RuntimeException $exception) {
+            $this->assertSame($failure, $exception);
+        }
+        $this->assertFalse($this->connection->isInTransaction());
+        $this->assertNull($this->connection->getLastHeartbeat());
+        $this->connection->close();
+    }
+
+    public static function readonlyOperations(): iterable
+    {
+        yield ['begin', []];
+        yield ['execute', ['DELETE FROM users']];
+    }
+
+    #[DataProvider('readonlyOperations')]
+    public function testReadonlyFailureOmitsCredentials(string $method, array $arguments): void
+    {
+        $connection = new TestAbstractConnection($this->eventDispatcher, $this->maker, 'mysql://user:secret@localhost/db');
+        $connection->setReadonly(true);
+
+        try {
+            $connection->$method(...$arguments);
+            $this->fail('Expected a readonly failure');
+        } catch (ReadonlyException $exception) {
+            $this->assertStringNotContainsString('secret', $exception->getMessage());
+            $this->assertArrayNotHasKey('uri', $exception->getContext());
+        }
+    }
+
+    public static function invalidUris(): iterable
+    {
+        foreach (['mysql' => Mysql::class, 'pgsql' => Pgsql::class, 'mssql' => Mssql::class] as $scheme => $adapter) {
+            yield "$scheme invalid port" => [$adapter, "$scheme://localhost:99999/test"];
+            yield "$scheme missing scheme" => [$adapter, 'localhost/test'];
+        }
+    }
+
+    #[DataProvider('invalidUris')]
+    public function testMalformedAdapterUriRaisesDsnError(string $adapter, string $uri): void
+    {
+        $this->expectException(DsnFormatException::class);
+        $this->maker->make($adapter, ['uri' => $uri, 'owner' => $this->poolOwner]);
     }
 
     /**
@@ -382,9 +488,11 @@ class AbstractConnectionTest extends TestCase
         $pdo2 = $this->createMock(PDO::class);
         $this->connection->setPdo($pdo1);
 
+        $error = new PDOException('Connection lost');
+        $error->errorInfo = ['HY000', 2006];
         $pdo1->expects($this->once())
             ->method('beginTransaction')
-            ->willThrowException(new PDOException('Connection lost'));
+            ->willThrowException($error);
 
         // After close(), getPdo() will be called again, which will create a new PDO
         // Register factory that returns pdo2
@@ -780,12 +888,8 @@ class AbstractConnectionTest extends TestCase
     public function testExecuteThrowsExceptionForUnsupportedParameterTypes(): void
     {
         $pdo = $this->createMock(PDO::class);
-        $statement = $this->createMock(PDOStatement::class);
         $this->connection->setPdo($pdo);
-
-        $pdo->expects($this->once())
-            ->method('prepare')
-            ->willReturn($statement);
+        $pdo->expects($this->never())->method('prepare');
 
         $this->expectException(UnsupportedParameterTypeException::class);
         $this->connection->execute('UPDATE users SET obj = :obj', ['obj' => new stdClass()]);
@@ -807,7 +911,7 @@ class AbstractConnectionTest extends TestCase
         $statement->expects($this->once())
             ->method('execute')
             ->with($this->callback(function ($bind) {
-                return isset($bind[1]) && $bind[1] === 'John';
+                return $bind === ['John'];
             }))
             ->willReturn(true);
 
@@ -935,6 +1039,7 @@ class AbstractConnectionTest extends TestCase
         $this->connection->begin();
 
         $exception = new PDOException('Query failed');
+        $exception->errorInfo = ['08006', 0];
 
         $pdo->expects($this->once())
             ->method('prepare')
@@ -960,6 +1065,7 @@ class AbstractConnectionTest extends TestCase
         $this->connection->setPdo($pdo1);
 
         $exception = new PDOException('Query failed');
+        $exception->errorInfo = ['08006', 0];
 
         // First attempt fails
         $pdo1->expects($this->once())
@@ -1008,6 +1114,7 @@ class AbstractConnectionTest extends TestCase
         $this->connection->setPdo($pdo1);
 
         $exception = new PDOException('Query failed');
+        $exception->errorInfo = ['08006', 0];
 
         // First attempt fails
         $pdo1->expects($this->once())
@@ -1067,93 +1174,36 @@ class AbstractConnectionTest extends TestCase
         $this->connection->execute('UPDATE users SET name = :name', ['name' => 'John']);
     }
 
-    /**
-     * Test that execute() handles exception and retries after close when not in transaction.
-     */
-    public function testExecuteHandlesExceptionAndRetriesAfterCloseWhenNotInTransaction(): void
+    public function testLostWriteResponseIsNeverReplayed(): void
     {
-        $pdo1 = $this->createMock(PDO::class);
-        $pdo2 = $this->createMock(PDO::class);
-        $statement1 = $this->createMock(PDOStatement::class);
-        $statement2 = $this->createMock(PDOStatement::class);
-        $this->connection->setPdo($pdo1);
+        $pdo = $this->createMock(PDO::class);
+        $this->connection->setPdo($pdo);
+        $error = new PDOException('Lost reply');
+        $error->errorInfo = ['HY000', 2013];
+        $pdo->expects($this->once())->method('exec')->willThrowException($error);
+        $replacement = $this->createMock(PDO::class);
+        $replacement->expects($this->never())->method('exec');
+        $this->registerMockPdo($replacement);
 
-        $exception = new PDOException('Execute failed');
-
-        // First attempt fails
-        $pdo1->expects($this->once())
-            ->method('prepare')
-            ->willReturn($statement1);
-
-        $statement1->expects($this->once())
-            ->method('execute')
-            ->willThrowException($exception);
-
-        // After close, new connection is created
-        // Register factory that returns pdo2
-        $this->registerMockPdo($pdo2);
-
-        $this->eventDispatcher->expects($this->atLeastOnce())
-            ->method('dispatch');
-
-        // Second attempt succeeds
-        $pdo2->expects($this->once())
-            ->method('prepare')
-            ->willReturn($statement2);
-
-        $statement2->expects($this->once())
-            ->method('execute')
-            ->willReturn(true);
-
-        $statement2->expects($this->once())
-            ->method('rowCount')
-            ->willReturn(1);
-
-        $result = $this->connection->execute('UPDATE users SET name = :name', ['name' => 'John']);
-
-        $this->assertSame(1, $result);
+        try {
+            $this->connection->execute('UPDATE counters SET n = n + 1');
+            $this->fail('Expected the original write failure');
+        } catch (\Switon\Db\Exception $e) {
+            $this->assertSame($error, $e->getPrevious());
+        }
     }
 
-    /**
-     * Test that execute() throws exception when retry after close also fails.
-     */
-    public function testExecuteThrowsExceptionWhenRetryAfterCloseAlsoFails(): void
+    public function testQuerySyntaxErrorDoesNotReconnect(): void
     {
-        $pdo1 = $this->createMock(PDO::class);
-        $pdo2 = $this->createMock(PDO::class);
-        $statement1 = $this->createMock(PDOStatement::class);
-        $statement2 = $this->createMock(PDOStatement::class);
-        $this->connection->setPdo($pdo1);
-
-        $exception = new PDOException('Execute failed');
-
-        // First attempt fails
-        $pdo1->expects($this->once())
-            ->method('prepare')
-            ->willReturn($statement1);
-
-        $statement1->expects($this->once())
-            ->method('execute')
-            ->willThrowException($exception);
-
-        // After close, new connection is created
-        // Register factory that returns pdo2
-        $this->registerMockPdo($pdo2);
-
-        $this->eventDispatcher->expects($this->atLeastOnce())
-            ->method('dispatch');
-
-        // Second attempt also fails
-        $pdo2->expects($this->once())
-            ->method('prepare')
-            ->willReturn($statement2);
-
-        $statement2->expects($this->once())
-            ->method('execute')
-            ->willThrowException($exception);
+        $pdo = $this->createMock(PDO::class);
+        $this->connection->setPdo($pdo);
+        $error = new PDOException('Syntax error');
+        $error->errorInfo = ['42000', 1064];
+        $pdo->expects($this->once())->method('query')->willThrowException($error);
+        $this->eventDispatcher->expects($this->never())->method('dispatch');
 
         $this->expectException(\Switon\Db\Exception::class);
-        $this->connection->execute('UPDATE users SET name = :name', ['name' => 'John']);
+        $this->connection->query('SELECT FROM');
     }
 
     /**
