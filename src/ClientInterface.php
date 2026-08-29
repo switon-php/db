@@ -101,7 +101,7 @@ interface ClientInterface
      * @param string $sql SELECT SQL statement with named parameters (:param)
      * @param array<string, mixed> $bind Parameter values keyed by parameter name (without :)
      *
-     * @return list<array<string, mixed>> Associative result rows, empty list if no results
+     * @return list<array<int|string, mixed>> Associative result rows, empty list if no results
      *
      * @throws \Switon\Db\Exception On database errors
      */
@@ -116,7 +116,7 @@ interface ClientInterface
      * @param array<string, mixed> $record Associative array of column => value pairs
      * @param bool $fetchInsertId Whether to return inserted ID instead of affected rows
      *
-     * @return int|string Inserted ID (int or string for large IDs) if $fetchInsertId=true, otherwise affected row count (int); returns 0 when $record is empty
+     * @return ($fetchInsertId is true ? int|string : int) Inserted ID (large IDs may be strings) or affected row count. Empty records return 0.
      *
      * @throws \Switon\Db\Exception On database errors
      */

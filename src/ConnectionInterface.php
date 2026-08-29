@@ -63,7 +63,7 @@ interface ConnectionInterface extends OwnerAwareInterface
      * @param array<string, mixed> $bind Parameter values keyed by parameter name (without :)
      * @param int $mode PDO fetch mode (FETCH_ASSOC, FETCH_NUM, etc.)
      *
-     * @return ($mode is PDO::FETCH_ASSOC ? list<array<string, mixed>> : ($mode is PDO::FETCH_NUM ? list<list<mixed>> : array<int, array<string|int, mixed>>))
+     * @return ($mode is PDO::FETCH_ASSOC ? list<array<int|string, mixed>> : ($mode is PDO::FETCH_NUM ? list<list<mixed>> : array<array-key, mixed>))
      *
      * @throws PDOException On database errors
      */

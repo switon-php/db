@@ -55,6 +55,16 @@ class AbstractConnectionTest extends TestCase
     }
 
     #[RequiresPhpExtension('pdo_sqlite')]
+    public function testQueryPreservesPdoFetchShapes(): void
+    {
+        $this->connection->setPdo(new PDO('sqlite::memory:'));
+        $sql = "SELECT 'Ada' AS name, 2 AS id";
+        $this->assertSame(['Ada'], $this->connection->query($sql, [], PDO::FETCH_COLUMN));
+        $this->assertSame(['Ada' => 2], $this->connection->query($sql, [], PDO::FETCH_KEY_PAIR));
+        $this->assertSame([[0 => 1]], $this->connection->query('SELECT 1 AS "0"', [], PDO::FETCH_ASSOC));
+    }
+
+    #[RequiresPhpExtension('pdo_sqlite')]
     public function testRepeatedQueryDoesNotReuseOmittedParameters(): void
     {
         $this->connection->setPdo(new PDO('sqlite::memory:'));
