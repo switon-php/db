@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Switon\Db;
 
+use PDO;
 use PDOException;
 use Switon\Core\OwnerAwareInterface;
 
@@ -16,11 +17,11 @@ use Switon\Core\OwnerAwareInterface;
  * Guidance: Depend on <code>ClientInterface</code> in application code; use this contract for adapters, tooling, or transport-level customization.
  *
  * Road-signs:
- * - execute()/query() are the raw SQL boundary
- * - begin()/commit()/rollback()/isInTransaction() manage adapter transactions
- * - getMetadata()/getTables()/tableExists() inspect schema state
- * - upsert()/truncate()/drop()/allocateIds() expose adapter-specific helpers
- * - Connection and AbstractConnection are the entry and base implementation
+ * - raw SQL: execute() / query()
+ * - adapter transactions: begin() / commit() / rollback() / isInTransaction()
+ * - schema inspection: getMetadata() / getTables() / tableExists()
+ * - adapter-specific operations: upsert() / truncate() / drop() / allocateIds()
+ * - adapter entry / base class: Connection / AbstractConnection
  *
  * @see \Switon\Db\ClientInterface
  * @see \Switon\Db\Connection
@@ -62,7 +63,7 @@ interface ConnectionInterface extends OwnerAwareInterface
      * @param array<string, mixed> $bind Parameter values keyed by parameter name (without :)
      * @param int $mode PDO fetch mode (FETCH_ASSOC, FETCH_NUM, etc.)
      *
-     * @return array<int, array<string|int, mixed>> Array of result rows
+     * @return ($mode is PDO::FETCH_ASSOC ? list<array<string, mixed>> : ($mode is PDO::FETCH_NUM ? list<list<mixed>> : array<int, array<string|int, mixed>>))
      *
      * @throws PDOException On database errors
      */

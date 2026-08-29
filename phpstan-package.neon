@@ -1,18 +1,7 @@
 parameters:
     ignoreErrors:
-        -
-            identifier: method.nonObject
-            message: '~PDOStatement\|false~'
-        -
-            identifier: return.type
-            message: '~should return int but returns int\|false~'
-        -
-            identifier: nullsafe.neverNull
-        -
-            identifier: argument.type
-            message: '~function trim expects string, array~'
-        -
-            identifier: assign.propertyType
-            message: '~does not accept array<mixed>\|string~'
-        -
-            identifier: binaryOp.invalid
+        # AbstractConnection forces PDO::ERRMODE_EXCEPTION for every built-in adapter.
+        - { identifier: method.nonObject, path: src/AbstractConnection.php, message: '~fetchAll\(\) on PDOStatement\|false~', count: 2 }
+        - { identifier: return.type, path: src/AbstractConnection.php, message: '~execute\(\) should return int but returns int\|false~', count: 1 }
+        # Fragment factory returns `static`; Increment has no subclasses in the package.
+        - { identifier: new.static, path: src/Fragment/Increment.php, count: 1 }
