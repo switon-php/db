@@ -11,7 +11,8 @@ namespace Switon\Db;
  */
 class UpsertExpression
 {
-    public function __construct(public string $sql)
+    /** @param array<string, mixed> $bind Parameters used by the update expression only. */
+    public function __construct(public string $sql, public array $bind = [])
     {
     }
 }

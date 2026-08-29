@@ -432,8 +432,12 @@ abstract class AbstractConnection implements ConnectionInterface
                 fn (string $field): string => $this->convertQuotes("[$field]"),
             );
 
-            $whereSql = $this->convertQuotes("[$primaryKey]") . '=:pk';
-            $bind['pk'] = $insertFieldValues[$primaryKey];
+            $param = 'pk';
+            while (array_key_exists($param, $bind)) {
+                $param = 'where_' . $param;
+            }
+            $whereSql = $this->convertQuotes("[$primaryKey]") . "=:$param";
+            $bind[$param] = $insertFieldValues[$primaryKey];
 
             $sql = "UPDATE $table SET " . implode(',', $updates) . " WHERE $whereSql";
             return $this->execute($sql, $bind);

@@ -15,7 +15,7 @@ namespace Switon\Db;
  * - Client::update() and Client::upsert() are the call sites
  * - setField() runs before getExpression()/getBind()
  * - getExpression() contributes one SET-clause assignment
- * - getBind() is merged into the statement bind array
+ * - bind names are shared across the statement, with or without a leading colon
  * - Fragment\Increment is the built-in example
  *
  * @see \Switon\Db\Fragment\Increment
@@ -34,6 +34,8 @@ interface SqlFragmentInterface
     public function getExpression(): string;
 
     /**
+     * UPDATE requires unique bind names. UPSERT permits a shared name only for identical values.
+     *
      * @return array<string, mixed> Bind values required by the expression.
      */
     public function getBind(): array;

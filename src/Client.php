@@ -38,6 +38,7 @@ use function implode;
 use function is_int;
 use function is_string;
 use function key;
+use function ltrim;
 use function preg_match;
 use function str_starts_with;
 use function stripos;
@@ -394,8 +395,29 @@ class Client implements ClientInterface
                 }
                 $wheres[] = stripos($condition, ' or ') !== false ? "($condition)" : $condition;
             } else {
-                $wheres[] = "[$key]=:$key";
-                $bind[$key] = $condition;
+                $param = $key;
+                while (array_key_exists($param, $fieldValues) || array_key_exists($param, $bind) || array_key_exists(":$param", $bind)) {
+                    $param = 'where_' . $param;
+                }
+                $wheres[] = "[$key]=:$param";
+                $bind[$param] = $condition;
+            }
+        }
+
+        // Reserve fragment binds first so plain fields rename around them regardless of field order.
+        $fragmentExpressions = [];
+        foreach ($fieldValues as $field => $value) {
+            if (is_int($field) || !$value instanceof SqlFragmentInterface) {
+                continue;
+            }
+            $value->setField($field);
+            $fragmentExpressions[$field] = $value->getExpression();
+            foreach ($value->getBind() as $bindKey => $bindValue) {
+                $param = ltrim((string)$bindKey, ':');
+                if (array_key_exists($param, $bind) || array_key_exists(":$param", $bind)) {
+                    DbException::raise('Update fragment bind "{param}" conflicts with another parameter', ['param' => $param]);
+                }
+                $bind[$param] = $bindValue;
             }
         }
 
@@ -404,17 +426,14 @@ class Client implements ClientInterface
             if (is_int($field)) {
                 $setFields[] = $value;
             } elseif ($value instanceof SqlFragmentInterface) {
-                $value->setField($field);
-                $setFields[] = $value->getExpression();
-                $fragmentBind = $value->getBind();
-                if (!empty($fragmentBind)) {
-                    foreach ($fragmentBind as $bindKey => $bindValue) {
-                        $bind[$bindKey] = $bindValue;
-                    }
-                }
+                $setFields[] = $fragmentExpressions[$field];
             } else {
-                $setFields[] = "[$field]=:$field";
-                $bind[$field] = $value;
+                $param = $field;
+                while (array_key_exists($param, $bind) || array_key_exists(":$param", $bind)) {
+                    $param = 'set_' . $param;
+                }
+                $setFields[] = "[$field]=:$param";
+                $bind[$param] = $value;
             }
         }
 
@@ -446,25 +465,25 @@ class Client implements ClientInterface
             $updateFieldValues = $insertFieldValues;
         }
 
-        // Process SqlFragmentInterface objects before passing to connection
-        $processedUpdateValues = [];
+        $processedUpdateValues = $updateFieldValues;
         foreach ($updateFieldValues as $key => $value) {
-            if ($value instanceof SqlFragmentInterface) {
-                $field = (string) $key;
-                $value->setField($field);
-                $processedUpdateValues[$field] = new UpsertExpression($value->getExpression());
-                $fragmentBind = $value->getBind();
-                if (!empty($fragmentBind)) {
-                    foreach ($fragmentBind as $bindKey => $bindValue) {
-                        if (array_key_exists($bindKey, $insertFieldValues) && $insertFieldValues[$bindKey] !== $bindValue) {
-                            DbException::raise('Upsert bind parameter "{param}" conflicts between insert and update values', ['param' => $bindKey]);
-                        }
-                        $insertFieldValues[$bindKey] = $bindValue;
-                    }
-                }
-            } else {
-                $processedUpdateValues[$key] = $value;
+            if (!$value instanceof SqlFragmentInterface) {
+                continue;
             }
+            $value->setField((string)$key);
+            $expression = $value->getExpression();
+            $bind = [];
+            foreach ($value->getBind() as $name => $parameter) {
+                $name = ltrim((string)$name, ':');
+                if (array_key_exists($name, $insertFieldValues) && $insertFieldValues[$name] !== $parameter) {
+                    DbException::raise('Upsert bind parameter "{param}" conflicts between insert and update values', ['param' => $name]);
+                }
+                if (array_key_exists($name, $bind) && $bind[$name] !== $parameter) {
+                    DbException::raise('Upsert fragment bind "{param}" conflicts with another parameter', ['param' => $name]);
+                }
+                $bind[$name] = $parameter;
+            }
+            $processedUpdateValues[$key] = new UpsertExpression($expression, $bind);
         }
 
         $table = $this->wrapTableName($table);
@@ -505,8 +524,12 @@ class Client implements ClientInterface
                 }
                 $wheres[] = stripos($condition, ' or ') !== false ? "($condition)" : $condition;
             } else {
-                $wheres[] = "[$key]=:$key";
-                $bind[$key] = $condition;
+                $param = $key;
+                while (array_key_exists($param, $bind) || array_key_exists(":$param", $bind)) {
+                    $param = 'where_' . $param;
+                }
+                $wheres[] = "[$key]=:$param";
+                $bind[$param] = $condition;
             }
         }
 

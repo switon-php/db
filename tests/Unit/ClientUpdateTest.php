@@ -333,4 +333,60 @@ class ClientUpdateTest extends TestCase
         $this->assertArrayHasKey('id', $capturedBind);
         $this->assertSame(123, $capturedBind['id']);
     }
+
+    public function testUpdateFragmentBindWinsOverPlainFieldRegardlessOfOrder(): void
+    {
+        $fragment = new class () implements SqlFragmentInterface {
+            protected string $field = '';
+
+            public function setField(string $field): static
+            {
+                $this->field = $field;
+                return $this;
+            }
+
+            public function getExpression(): string
+            {
+                return "{$this->field} = {$this->field} + :note";
+            }
+
+            public function getBind(): array
+            {
+                return ['note' => 5];
+            }
+        };
+
+        $capturedSql = null;
+        $capturedBind = null;
+
+        $this->connection->method('convertQuotes')
+            ->willReturnCallback(fn ($sql) => str_replace(['[', ']'], '`', $sql));
+
+        $this->connection->method('execute')
+            ->willReturnCallback(function ($sql, $bind) use (&$capturedSql, &$capturedBind) {
+                $capturedSql = $sql;
+                $capturedBind = $bind;
+                return 1;
+            });
+
+        $guard = new PoolGuard(
+            $this->poolManager,
+            $this->client,
+            $this->connection,
+            'default'
+        );
+
+        $this->poolManager->method('guard')
+            ->willReturn($guard);
+
+        $transient = $this->client->getTransient();
+
+        $transient->update('users', ['note' => 'plain', 'counter' => $fragment], ['id' => 123]);
+
+        $this->assertSame(5, $capturedBind['note']);
+        $this->assertSame('plain', $capturedBind['set_note']);
+        $this->assertSame(123, $capturedBind['id']);
+        $this->assertStringContainsString('[note]=:set_note', $capturedSql);
+        $this->assertStringContainsString('counter = counter + :note', $capturedSql);
+    }
 }
