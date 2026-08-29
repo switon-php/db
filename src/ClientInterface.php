@@ -16,8 +16,8 @@ use Switon\Core\Attribute\AiEntry;
  * Guidance: Prefer ORM repositories for domain persistence. Use a transient client for a local transaction.
  *
  * Road-signs:
- * - fluent queries / joins / pagination: QueryInterface
- * - entity persistence: RepositoryInterface / EntityManagerInterface
+ * - SQL query builder / joins / pagination: QueryInterface (switon/query)
+ * - ORM persistence: RepositoryInterface / EntityManagerInterface (switon/orm)
  * - transactions across repositories: TransactionManagerInterface
  * - named database connections: NamedLookupInterface
  * - atomic field updates: SqlFragmentInterface / Increment

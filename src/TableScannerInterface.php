@@ -7,6 +7,7 @@ namespace Switon\Db;
 /**
  * Contract for listing tables across one or more configured DB connections.
  *
+ * @see \Switon\OrmCodegen\Command\EntityCommand::makeAction() Generate from existing tables with entity:make (switon/orm-codegen)
  * @see \Switon\Db\TableScanner
  * @see \Switon\Db\ClientInterface
  */
