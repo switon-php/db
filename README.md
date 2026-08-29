@@ -2,18 +2,14 @@
 
 [![CI](https://img.shields.io/github/actions/workflow/status/switon-php/db/ci.yml?branch=main&label=CI)](https://github.com/switon-php/db/actions/workflows/ci.yml) [![PHP 8.3+](https://img.shields.io/badge/PHP-8.3%2B-777BB4)](https://www.php.net/)
 
-Switon's database client layer for direct table operations, routed reads, pooled connections, transaction-safe
-connections, and SQL observability.
+Read from a replica during ordinary requests and switch to the primary when a write must be
+visible immediately. The same client API handles direct SQL and table operations.
 
 ## Highlights
 
-- **Table operations:** `ClientInterface` offers `insert`, `update`, `upsert`, and `delete` alongside raw SQL.
-- **Read/write routing:** reads and writes can be split across the right pool automatically.
-- **Connection pooling:** read and write calls reuse pooled connections, with transient clients available for
-  transactions.
-- **Transient transaction clients:** local transactions can use a client pinned to one connection.
-- **Metadata and SQL helpers:** table metadata and SQL builders are available from the same client.
-- **Observable queries:** DB events can feed collectors such as `SqlCollector`.
+- Inject one shared client for ordinary calls. Pin a connection only for work that must stay together.
+- Express a state change with separate old and new values for the same column.
+- Catch unfinished transactions when their transient client is destroyed.
 
 ## Installation
 
@@ -23,44 +19,32 @@ composer require switon/db
 
 ## Quick Start
 
+With a [configured client](docs/README.md#quick-start) and an `orders` table, mark an order
+as paid only while it is pending. Read the result on the same primary connection.
+
 ```php
-use Switon\Core\Attribute\Autowired;
 use Switon\Db\ClientInterface;
 
-final class UserRepository
+/** @return array<string, mixed>|null */
+function markPaid(ClientInterface $db, int $id): ?array
 {
-    #[Autowired] protected ClientInterface $db;
-
-    public function find(int $id): ?array
-    {
-        $rows = $this->db->fetchAll(
-            'SELECT * FROM [users] WHERE id = :id LIMIT 1',
-            ['id' => $id],
-        );
-
-        return $rows[0] ?? null;
+    $primary = $db->getTransient();
+    $changed = $primary->update('orders', ['status' => 'paid'], ['id' => $id, 'status' => 'pending']);
+    if ($changed === 0) {
+        return null;
     }
 
-    public function rename(int $id, string $name): void
-    {
-        $db = $this->db->getTransient('default');
-        $db->begin();
-
-        try {
-            $db->executeUpdate(
-                'UPDATE [users] SET name = :name WHERE id = :id',
-                ['id' => $id, 'name' => $name],
-            );
-            $db->commit();
-        } catch (\Throwable $e) {
-            $db->rollback();
-            throw $e;
-        }
-    }
+    return $primary->fetchAll('SELECT [id], [status] FROM [orders] WHERE [id] = :id', ['id' => $id])[0] ?? null;
 }
 ```
 
-Docs: https://github.com/switon-php/db/blob/main/docs/README.md
+Pinning avoids replica lag. Use a transaction when the operations must also commit together.
+
+## Documentation
+
+- [Usage guide](docs/README.md) — Which calls need a pinned connection?
+- [Design rationale](docs/design.md) — Why are failed writes never replayed?
+- [FAQ](docs/faq.md) — Why did a transaction or guarded update fail?
 
 ## License
 

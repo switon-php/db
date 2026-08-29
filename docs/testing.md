@@ -56,10 +56,10 @@ class UserServiceTest extends TestCase
                 ['id' => 2, 'name' => 'Bob'],
             ]);
 
-        $service = $this->make(UserService::class);
+        $userService = $this->make(UserService::class);
 
         // Act
-        $users = $service->findActive();
+        $users = $userService->findActive();
 
         // Assert
         $this->assertCount(2, $users);
@@ -80,7 +80,8 @@ receive the real client.
 
 ### SQLite In-Memory {#sqlite}
 
-This is the fastest real-database setup: no external service, instant schema creation, easy cleanup.
+Each in-memory SQLite connection has its own schema. A one-slot pool lets these
+sequential calls reuse the connection that created the table.
 
 ```php
 use Switon\Testing\TestCase;
@@ -88,13 +89,13 @@ use Switon\Core\Attribute\Autowired;
 use Switon\Db\ClientInterface;
 use Switon\Di\Factory;
 
-class UserRepositoryTest extends TestCase
+class UserTableTest extends TestCase
 {
     #[Autowired] protected ClientInterface $db;
 
     protected function setUpContainer(): void
     {
-        (new Factory(['default' => ['uri' => 'sqlite::memory:']]))->register(
+        (new Factory(['default' => ['uri' => 'sqlite::memory:?pool_size=1']]))->register(
             ClientInterface::class,
             $this->container
         );
@@ -121,18 +122,12 @@ class UserRepositoryTest extends TestCase
         parent::tearDown();
     }
 
-    public function testCreateAndFind(): void
+    public function testInsertReturnsTheIdOfTheStoredUser(): void
     {
-        // Arrange
-        $repo = $this->make(UserRepository::class);
-
-        // Act
-        $id = $repo->create(['name' => 'Alice', 'email' => 'alice@example.com']);
-
-        // Assert
-        $this->assertGreaterThan(0, $id);
+        $id = $this->db->insert('users', ['name' => 'Alice', 'email' => 'alice@example.com'], fetchInsertId: true);
 
         $rows = $this->db->fetchAll('SELECT * FROM users WHERE id = :id', ['id' => $id]);
+        $this->assertGreaterThan(0, $id);
         $this->assertCount(1, $rows);
         $this->assertSame('Alice', $rows[0]['name']);
     }
@@ -160,13 +155,13 @@ abstract class ExampleConfiguredDbTest extends TestCase
     protected function setUpContainer(): void
     {
         (new Factory([
-            'default' => ['uri' => env('DB_TEST_URI', 'sqlite::memory:')],
+            'default' => ['uri' => env('DB_TEST_URI', 'sqlite::memory:?pool_size=1')],
         ]))->register(ClientInterface::class, $this->container);
     }
 }
 ```
 
-For PostgreSQL-specific tests, use `env('PG_TEST_URI', 'sqlite::memory:')`.
+For PostgreSQL-specific tests, set `PG_TEST_URI` to a dedicated PostgreSQL database and skip the test when unavailable.
 
 ### Environment Variable Compatibility {#env-compatibility}
 
@@ -205,7 +200,7 @@ abstract class DatabaseTestCase extends TestCase
     protected function setUpContainer(): void
     {
         (new Factory([
-            'default' => ['uri' => env('DB_TEST_URI', 'sqlite::memory:')],
+            'default' => ['uri' => env('DB_TEST_URI', 'sqlite::memory:?pool_size=1')],
         ]))->register(ClientInterface::class, $this->container);
     }
 
@@ -227,7 +222,8 @@ abstract class DatabaseTestCase extends TestCase
 ### Why two clients: `$this->db` vs `$this->tx` {#db-vs-tx}
 
 `$this->db` is the normal DI-managed client. `$this->tx` is a transient pinned to one connection inside the transaction.
-They are different connections, so uncommitted writes in `$this->tx` are not visible through `$this->db`.
+The shared client borrows separately. With a one-slot pool it will be busy while `$this->tx` is alive.
+With multiple slots it can borrow another connection, which may not see the uncommitted writes.
 
 This matters when testing services:
 
@@ -241,9 +237,9 @@ class OrderServiceTest extends DatabaseTestCase
 
         // Service gets DI client by default, so bind tx before make()
         $this->container->set(ClientInterface::class, $this->tx);
-        $service = $this->make(OrderService::class);
+        $orderService = $this->make(OrderService::class);
 
-        $orderId = $service->placeOrder(userId: 1, productId: 1);
+        $orderId = $orderService->placeOrder(userId: 1, productId: 1);
         $this->assertGreaterThan(0, $orderId);
 
         // Verify through tx (same connection = sees uncommitted data)
@@ -286,9 +282,9 @@ class UserSearchTest extends DatabaseTestCase
     public function testFindActiveUsers(): void
     {
         $this->container->set(ClientInterface::class, $this->tx);
-        $repo = $this->make(UserRepository::class);
+        $userRepository = $this->make(UserRepository::class);
 
-        $users = $repo->findActive();
+        $users = $userRepository->findActive();
 
         $this->assertCount(1, $users);
         $this->assertSame('Alice', $users[0]['name']);

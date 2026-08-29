@@ -1,56 +1,44 @@
 # Design Rationale {#design-rationale}
 
-Why Switon DB keeps raw SQL on explicit boundaries instead of letting each app invent its own style.
+## Why borrow per call? {#stateless-by-default}
+
+A shared client can serve independent callers without holding an idle connection between operations.
+A read can use a replica while ordinary writes go to the primary. This also explains why a read
+immediately after a write can see an older value.
+
+## Why pin a client? {#explicit-local-scopes}
+
+`getTransient()` reserves a primary connection. Pinning solves read-after-write routing even when
+no transaction is needed. Starting a transaction adds a separate obligation to commit or roll back.
+A forgotten transaction is reported when the client is destroyed, before another caller can inherit the work.
+
+## How does ORM work join direct SQL? {#separate-transaction-scopes}
+
+An ORM scope binds one logical connection name, possibly on the first operation.
+`getCurrentClient()` exposes the same transaction to raw SQL. Starting another transient would
+consume another pool slot and place those statements outside the original transaction.
+
+## Why avoid replaying writes? {#safe-portable-sql}
+
+If the server increments a counter and the response is lost, repeating the statement can increment it twice.
+The write path reports the failure. Outside an active transaction, the query path and transaction start can
+reconnect once on a recognized connection error. Use the query path only for reads. A syntax or constraint
+error is reported without reconnecting.
+
+## How are replicas chosen? {#uri-driven-routing}
+
+The first URI supplies the primary. In coroutine mode replicas contribute slots to a shared
+last-in, first-out pool. Consecutive reads can reuse the same replica. In synchronous mode one
+replica is chosen during setup.
+
+## What can listeners observe? {#events-over-wrappers}
+
+`DbQuerying` and `DbQueried` surround reads. Ordinary writes emit `DbExecuting` and `DbExecuted`
+alongside operation-specific events. Upserts have their own `DbUpserting` and `DbUpserted` events.
+The built-in `SqlCollector` counts the generic query and execution paths, so its totals exclude upserts.
 
 ## See also {#see-also}
 
-- [DB Package](README.md) — usage, configuration, and routing
-- [FAQ](faq.md#db-faq) — common questions and troubleshooting
-- [DB internals](internals/README.md) — identifier quoting and transaction error handling
-- [ORM Package](https://github.com/switon-php/orm/blob/main/docs/README.md) — repository-led writes and `TransactionManagerInterface` scopes
-
----
-
-## Stateless By Default {#stateless-by-default}
-
-The shared `Switon\Db\ClientInterface` borrows a connection per call. Ordinary reads and writes stay simple, work
-cleanly with pooling, and do not hide transaction state inside services.
-
-That keeps the common path easy to reason about and makes read/write routing possible without turning every service into
-a connection owner.
-
-## Explicit Pinning For Local Scopes {#explicit-local-scopes}
-
-Transactions and read-after-write checks need one connection for one local scope. `getTransient('default')` makes that
-boundary explicit.
-
-This is the part that would otherwise become ambiguous: a shared client looks convenient, but it is too easy to mix
-stateless calls with connection-bound work if the pin is hidden.
-
-## Separate ORM Transaction Scopes {#separate-transaction-scopes}
-
-`Switon\Db\TransactionManagerInterface` exists for ORM-led scopes. When raw SQL must join the already-bound client, the
-transaction manager returns that client instead of guessing later.
-
-This keeps ORM coordination and direct SQL on different contracts while still letting them meet at one transaction
-boundary.
-
-## Safe Writes And Portable SQL {#safe-portable-sql}
-
-Empty write conditions fail fast, and `[identifier]` notation keeps manual SQL portable across supported drivers.
-
-That makes broad writes look deliberate in code and keeps SQL text from drifting toward one driver's quoting style.
-
-## URI-Driven Routing {#uri-driven-routing}
-
-One URI means one topology; multiple URIs make the first URI the master and the rest replicas.
-
-That is smaller than a custom routing DSL and still covers the common deployment shapes: one database, a pinned
-transaction client, or a simple master-plus-replica setup.
-
-## Events Over Wrappers {#events-over-wrappers}
-
-DB lifecycle events cover query and transaction monitoring without forcing tracing code into business services.
-
-Use listeners or collectors such as `SqlCollector` when you need metrics, debugging, or observability around SQL
-execution.
+- [Usage guide](README.md#quick-start)
+- [FAQ](faq.md#db-faq)
+- [Transaction error handling](internals/transaction-error-handling-design.md#transaction-error-handling-design)

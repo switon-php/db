@@ -1,6 +1,6 @@
 # Transaction Error Handling Design {#transaction-error-handling-design}
 
-Why `Switon\Db\ClientInterface` and `Switon\Db\TransactionManagerInterface` behave differently for nested `begin()`
+Why `Switon\Db\ClientInterface` and `Switon\Orm\TransactionManagerInterface` behave differently for nested `begin()`
 calls and missing active transactions.
 
 ## Overview {#overview}
@@ -19,9 +19,12 @@ Because goals differ, nesting and rollback error handling also differ.
 | API                                     | `begin()` while active                                         | `rollback()` with no active transaction                   |
 |-----------------------------------------|----------------------------------------------------------------|-----------------------------------------------------------|
 | `Switon\Db\ClientInterface`             | Increments nesting level                                       | No-op (silent return)                                     |
-| `Switon\Db\TransactionManagerInterface` | Throws `Switon\Db\Exception\CrossDatabaseTransactionException` | Throws `Switon\Db\Exception\NoActiveTransactionException` |
+| `Switon\Orm\TransactionManagerInterface` | Throws `Switon\Orm\Exception\CrossDatabaseTransactionException` | Throws `Switon\Db\Exception\NoActiveTransactionException` |
 
-Commit without an active transaction throws at both layers.
+Commit without an active transaction throws at both layers. Direct nesting shares one physical
+transaction. An inner rollback marks it rollback-only. The outermost commit then rolls back
+and throws. When a client is destroyed with unfinished work, cleanup failures propagate.
+Successful cleanup raises `TransactionNotClosedException` to report the missing transaction boundary.
 
 ---
 
@@ -61,7 +64,7 @@ Fail-fast behavior helps surface these bugs early.
 
 | Operation                               | `ClientInterface`        | `TransactionManagerInterface`                                  |
 |-----------------------------------------|--------------------------|----------------------------------------------------------------|
-| `begin()` while active                  | Increments nesting level | Throws `Switon\Db\Exception\CrossDatabaseTransactionException` |
+| `begin()` while active                  | Increments nesting level | Throws `Switon\Orm\Exception\CrossDatabaseTransactionException` |
 | `commit()` without active transaction   | Throws                   | Throws                                                         |
 | `rollback()` without active transaction | No-op                    | Throws                                                         |
 

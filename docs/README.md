@@ -3,6 +3,12 @@
 `switon/db` gives Switon apps direct SQL with named binds, a stateless default client, pinned transient connections for
 local transactions, and optional read/write routing.
 
+For a searchable list, consider [Query filters](https://github.com/switon-php/query/blob/main/docs/README.md#where)
+and [pagination](https://github.com/switon-php/query/blob/main/docs/README.md#pagination) before writing SQL.
+`switon/query` keeps `0` in `status?` and searches either column with `name,email*=?` using SQL `LIKE`.
+For mapped entities, [ORM repositories](https://github.com/switon-php/orm/blob/main/docs/README.md#page-binding)
+accept a bound page. Both packages are optional.
+
 **Key features:**
 
 - **Direct SQL contract:** inject `Switon\Db\ClientInterface` and use named placeholders.
@@ -34,7 +40,7 @@ composer require switon/db
 Switon\Db\ClientInterface:
   class: Switon\Di\Factory
   default:
-    uri: mysql://root:password@localhost/myapp
+    uri: mysql://localhost/myapp
 ```
 
 ```php
@@ -47,6 +53,7 @@ final class UserService
 {
     #[Autowired] protected ClientInterface $db;
 
+    /** @return array<string, mixed>|null */
     public function findById(int $id): ?array
     {
         $rows = $this->db->fetchAll(
@@ -91,17 +98,45 @@ The shared `ClientInterface` is the ordinary path.
 - Use `getTransient('slave')` only when you want to force a replica read and can tolerate fallback to `default` when no
   replica exists.
 
-For ORM-led scopes, `Switon\Db\TransactionManagerInterface` returns the already-bound client instead of starting a
-separate scope.
+The transient holds its slot until its last reference is released. Both `commit()` and `rollback()`
+end transaction work while the client stays pinned. A call on the original shared client
+can borrow a different connection, so use `$tx` throughout the transaction.
+
+In an ORM scope, call `Switon\Orm\TransactionManagerInterface::getCurrentClient($connection)`
+after the ORM has bound that connection. A fresh transient would start independent work.
+
+### What if a transaction does not finish? {#transaction-errors}
+
+- Pair each `begin()` with `commit()` or `rollback()`. On the direct client, `rollback()` is safe
+  when no transaction is active. Explicit `close()` cancels all open levels.
+- Nested calls share one database transaction. An inner rollback prevents the outer commit.
+  The outer `commit()` rolls everything back and throws `Switon\Db\Exception`.
+- Destroying a transient with an open transaction attempts a rollback. Cleanup failures propagate.
+  If cleanup succeeds, the client raises `Switon\Db\Exception\TransactionNotClosedException`.
+  The client attempts to roll back before returning the slot. Handle errors inside the owning scope,
+  as shown in the [transaction example](#quick-start).
+- A failed write is never automatically replayed. If the connection drops before a reply,
+  verify the result before deciding whether to repeat the operation.
 
 ### Read/Write Paths {#read-write-paths}
 
 - `fetchAll()` may read from a replica when the topology has one.
+- `bulkInsert('users', $rows)` sends one INSERT and returns the affected row count. An empty batch returns zero.
+  The first row determines the columns. Later rows supply `NULL` for missing keys and ignore extra keys.
 - `insert()`, `update()`, `upsert()`, and `delete()` use the write path.
 - `executeInsert()` / `executeUpdate()` / `executeDelete()` and `insertBySql()` / `updateBySql()` / `deleteBySql()` are
   the direct SQL entrypoints.
 - `insert(..., true)` returns the inserted ID instead of the affected-row count.
 - `[identifier]` notation keeps manual SQL portable across supported drivers.
+
+### How do I change a value only if it still matches? {#conditional-update}
+
+```php
+$changed = $db->update('orders', ['status' => 'paid'], ['id' => $id, 'status' => 'pending']);
+```
+
+The old and new values use separate parameters. Check the affected row count to see whether
+the transition happened. Use named binds in SQL or pass a zero-based list for `?` placeholders.
 
 ### Connection Topology {#connection-topology}
 
@@ -115,7 +150,7 @@ A multi-URI `default.uri` treats the first URI as master and the rest as replica
 Switon\Db\ClientInterface:
   class: Switon\Di\Factory
   default:
-    uri: mysql://root:password@master/app,mysql://root:password@replica1/app,mysql://root:password@replica2/app
+    uri: mysql://primary/app,mysql://replica1/app,mysql://replica2/app
 ```
 
 - Use this shape when reads may go to replicas and writes stay on the first URI.
@@ -133,7 +168,7 @@ driver://username:password@host:port/database?options
 Common examples:
 
 ```text
-mysql://root:password@localhost/myapp
+mysql://localhost/myapp
 pgsql://postgres:password@localhost/myapp
 sqlite:///path/to/database.db
 sqlite::memory:
@@ -143,7 +178,7 @@ The package also supports `mssql://...`.
 
 Stable query options live inside `uri`:
 
-- `pool_size` controls pool sizing; `4/8` splits master and replica pools
+- `pool_size=4/8` gives the primary four slots. In coroutine mode each replica contributes eight slots to a shared pool. Synchronous mode selects one replica and gives it one slot.
 - `timeout` controls pool acquisition timeout
 - `prefix` applies table prefixes to high-level CRUD helpers
 - `charset`, `readonly`, and `emulate_prepares` are adapter-specific options
@@ -165,10 +200,10 @@ bash bin/console config:options 'Switon\Db\ClientInterface'
 
 - `fetchAll()` may hit a replica; pin a transient client when immediate consistency matters.
 - `update()` and `delete()` reject empty conditions and single-word conditions to avoid accidental full-table writes.
-- Use `WHERE FALSE` when you need a deliberate no-op delete.
+- Pass `'FALSE'` as the condition to `delete()` for a deliberate no-op. The helper supplies `WHERE`.
 - `allocateIds()` must run outside transactions.
 - `config:options` is the fastest way to confirm the current binding and option surface.
-- `begin()` / `commit()` / `rollback()` require a transient client.
+- Use a transient for transaction work. The ORM transaction manager rejects nested scopes.
 
 ---
 

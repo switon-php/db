@@ -4,28 +4,30 @@ Short answers for configuration, SQL clients, transactions, and common database 
 
 > **Prerequisites:** [DB Package](README.md)
 
-## Getting Started {#getting-started}
+## Transactions and routing {#getting-started}
 
-### What should most apps start with? {#default-start}
+### Why did I get `TransactionNotClosedException`? {#begin-transient}
 
-One `default.uri`, one injected `ClientInterface`, and prepared SQL with named binds.
-See [Quick Start](README.md#quick-start).
+A transient went out of scope with an active transaction. Check early returns and exception
+paths after `begin()`. If a destructor throws while another exception is unwinding, inspect
+`getPrevious()` for the original failure. During PHP shutdown an uncaught destructor exception
+can terminate the process. Finish the transaction explicitly in the [owning scope](README.md#transaction-errors).
 
-### When should I use `getTransient('default')`? {#transient-client}
+### Why did the outer commit fail after an inner rollback? {#nested-rollback}
 
-Use it when one local scope must keep the same connection for a transaction or read-after-write check.
-See [Transient Connections](README.md#transient-connections).
+Direct clients share one physical transaction across nested calls. An inner rollback marks
+the whole transaction for rollback. There are no savepoints. The ORM manager rejects nesting
+at `begin()`.
 
-### When should I use `getTransient('auto')` or `slave`? {#transient-read-routing}
+### Why are reads stale right after a write? {#stale-read}
 
-Only for read routing. `auto` picks a replica when one exists; `slave` forces the replica path when possible and falls
-back to `default` when no replica exists.
-See [Transient Connections](README.md#transient-connections).
+The shared client can read from a replica. Use the same `getTransient('default')` client for
+the write and the following read. See [transient connections](README.md#transient-connections).
 
-### When do I need `TransactionManagerInterface`? {#transaction-manager}
+### Why is my one-slot pool still busy after commit? {#transient-client}
 
-Use it when raw SQL must join an ORM-led transaction scope. The transaction manager returns the already-bound client.
-See [Transient Connections](README.md#transient-connections).
+A transient holds the connection for its lifetime. Use the same transient for the next call,
+or release the last reference before borrowing through the shared client.
 
 ## Configuration {#configuration}
 
@@ -33,23 +35,9 @@ See [Transient Connections](README.md#transient-connections).
 
 Use named `Switon\Di\Factory` entries under `Switon\Db\ClientInterface`, then inject the matching property name.
 
-### Why are reads stale right after a write? {#stale-read}
-
-Because `fetchAll()` may route to a replica. Pin the scope with `getTransient('default')` when the next read must see
-the write.
-
-### Why did `begin()` fail on my shared client? {#begin-transient}
-
-Transaction APIs belong to transient clients. Call `getTransient('default')` first, then `begin()`.
-
 ### How do prefixes work? {#prefixes}
 
 Set `prefix=app_` in the URI. High-level CRUD helpers apply it automatically; manual SQL stays manual.
-
-### Why did `update()` or `delete()` reject my condition? {#unsafe-condition}
-
-Empty conditions and simple single-word conditions are rejected. Use a real SQL expression, or use `WHERE FALSE` for an
-explicit no-op delete.
 
 ### How do I inspect the current option surface? {#inspect-options}
 
@@ -58,7 +46,7 @@ It shows the current concrete class and top-level injected properties.
 
 ### How do I wire read replicas? {#wire-replicas}
 
-Use a multi-URI `default.uri`. The first URI is master, the rest are replicas, and replica connections are marked
+Use a multi-URI `default.uri`. The first URI is the primary. The rest are replicas marked
 `readonly=1` automatically.
 See [Connection Topology](README.md#connection-topology).
 
@@ -71,5 +59,6 @@ broad operation is deliberate.
 
 ### What should I check first when a connection fails? {#connection-errors}
 
-Run `bash bin/console db:info` or `bash bin/console db:ping`, then check host, credentials, pool size, and any
-long-lived transient client.
+Run `bash bin/console db:ping` or `bash bin/console db:info`. Both use the read route, which
+can reach a replica. A successful check does not establish that the primary accepts writes.
+The explicit `--uri` option on `db:info` can expose credentials.

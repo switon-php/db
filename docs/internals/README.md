@@ -20,7 +20,7 @@ Read these notes when you are:
   translate it per driver
 - [Transaction error handling design](transaction-error-handling-design.md#transaction-error-handling-design) — why
   rollback behavior differs between
-  `ClientInterface` and `TransactionManagerInterface`
+  `ClientInterface` and `Switon\Orm\TransactionManagerInterface`
 
 ---
 
