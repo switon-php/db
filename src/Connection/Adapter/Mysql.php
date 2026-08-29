@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Switon\Db\Connection\Adapter;
 
-use JetBrains\PhpStorm\ArrayShape;
 use PDO;
 use Switon\Core\Exception\DsnFormatException;
 use Switon\Core\Runtime;
@@ -41,11 +40,9 @@ class Mysql extends AbstractConnection
     {
         $parts = parse_url($this->uri);
 
-        if ($parts['scheme'] !== 'mysql') {
-            DsnFormatException::raise(
-                'URI {uri} invalid, scheme {scheme} not recognized',
-                ['uri' => $this->uri, 'scheme' => $parts['scheme']]
-            );
+        $scheme = $parts['scheme'] ?? '';
+        if ($scheme !== 'mysql') {
+            DsnFormatException::raise('Invalid MySQL URI or unsupported scheme "{scheme}"', ['scheme' => $scheme]);
         }
 
         $this->username = $parts['user'] ?? 'root';
@@ -71,7 +68,7 @@ class Mysql extends AbstractConnection
         if (isset($parts['query'])) {
             parse_str($parts['query'], $query);
 
-            if (isset($query['charset'])) {
+            if (is_string($query['charset'] ?? null)) {
                 $this->charset = $query['charset'];
             }
 
@@ -81,15 +78,15 @@ class Mysql extends AbstractConnection
 
             $this->options[PDO::ATTR_TIMEOUT] = isset($query['timeout']) ? (int)$query['timeout'] : 3;
 
-            if (isset($query['user'])) {
+            if (is_string($query['user'] ?? null)) {
                 $this->username = $query['user'];
             }
 
-            if (isset($query['password'])) {
+            if (is_string($query['password'] ?? null)) {
                 $this->password = $query['password'];
             }
 
-            if (isset($query['db'])) {
+            if (is_string($query['db'] ?? null)) {
                 $dsn['dbname'] = $query['db'];
             }
 
@@ -117,10 +114,6 @@ class Mysql extends AbstractConnection
         parent::__construct();
     }
 
-    #[ArrayShape([Client::METADATA_ATTRIBUTES => 'array',
-        Client::METADATA_PRIMARY_KEY => 'array',
-        Client::METADATA_AUTO_INCREMENT_KEY => 'mixed|null',
-        Client::METADATA_INT_TYPE_ATTRIBUTES => 'array'])]
     public function getMetadata(string $table): array
     {
         $fields = $this->query('DESCRIBE ' . $this->escapeIdentifier($table), [], PDO::FETCH_NUM);

@@ -13,6 +13,7 @@ use Switon\Db\Connection\Adapter\Sqlite;
 
 use function is_string;
 use function parse_url;
+use function str_starts_with;
 
 /**
  * Resolves DB adapters through a scheme-to-connector map.
@@ -51,15 +52,16 @@ class Connection
     /**
      * Resolves and creates a database adapter for the given URI.
      *
-     * @param array{0?: string, uri?: string} $parameters
+     * @param array{0?: string, uri?: string, owner?: ClientInterface, ...} $parameters
      */
     public function __invoke(array $parameters): ConnectionInterface
     {
         $uri = (string)($parameters[0] ?? $parameters['uri'] ?? '');
-        $scheme = (parse_url($uri, PHP_URL_SCHEME) ?? '');
+        // parse_url() rejects SQLite's empty host in sqlite:///absolute/path.
+        $scheme = str_starts_with($uri, 'sqlite:///') ? 'sqlite' : (parse_url($uri, PHP_URL_SCHEME) ?: '');
 
         if ($scheme === '') {
-            Exception::raise('Invalid DB URI format: missing scheme in "{uri}"', ['uri' => $uri]);
+            Exception::raise('Invalid DB URI format: missing scheme or malformed URI');
         }
 
         $connector = $this->connectors[$scheme] ?? null;
@@ -68,7 +70,7 @@ class Connection
         }
 
         if (!is_string($connector) || $connector === '') {
-            Exception::raise('Unsupported DB URI scheme "{scheme}" in "{uri}"', ['scheme' => $scheme, 'uri' => $uri]);
+            Exception::raise('Unsupported DB URI scheme "{scheme}"', ['scheme' => $scheme]);
         }
         return $this->maker->make($connector, $parameters);
     }

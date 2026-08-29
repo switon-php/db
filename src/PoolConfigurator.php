@@ -15,6 +15,7 @@ use function is_string;
 use function method_exists;
 use function parse_url;
 use function preg_match;
+use function preg_replace;
 use function random_int;
 use function shuffle;
 use function str_contains;
@@ -120,10 +121,11 @@ class PoolConfigurator implements PoolConfiguratorInterface
         }
 
         if (str_contains($uri, ',')) {
-            // Format 2 & 3: Comma-separated
-            // Try to interpret comma in host part first; if host part is not a string,
-            // fall back to treating the whole URI as a comma-separated list of URIs.
-            $hosts = parse_url($uri, PHP_URL_HOST);
+            // A port before a comma belongs to one host. Otherwise parse_url()
+            // leaves the shared trailing port in place when hosts are expanded.
+            $hosts = preg_match('~^\w+://(?:[^/?#@]*@)?([^/?#@]*:\d+,[^/?#@]+)~', $uri, $matches)
+                ? $matches[1]
+                : parse_url($uri, PHP_URL_HOST);
 
             // Format 2: Comma in host part - mysql://user@host1,host2/db
             if (is_string($hosts) && str_contains($hosts, ',')) {
@@ -223,7 +225,6 @@ class PoolConfigurator implements PoolConfiguratorInterface
         return [$uri];
     }
 
-    /** Parses pool size syntax: <code>4</code> or <code>4/8</code>. */
     /**
      * Parses pool size syntax: <code>4</code> or <code>4/8</code>.
      *
@@ -245,7 +246,8 @@ class PoolConfigurator implements PoolConfiguratorInterface
     /**
      * Configures slave pools and ensures slave URIs include <code>readonly=1</code>.
      *
-     * Coroutine mode uses weighted round-robin; non-coroutine mode picks one slave randomly.
+     * Coroutine mode seeds a shared LIFO pool with equal capacity per replica.
+     * Synchronous mode picks one replica and creates one slot.
      *
      * @param list<string> $uris
      */
@@ -253,7 +255,8 @@ class PoolConfigurator implements PoolConfiguratorInterface
     {
         // Ensure all slaves are marked readonly
         foreach ($uris as $index => $uri) {
-            if (preg_match('#[?&]readonly\b#', $uri) !== 1) {
+            $uris[$index] = preg_replace('~([?&])readonly(?:=[^&#]*)?(?=[&#]|$)~', '$1readonly=1', $uri, -1, $replaced) ?? $uri;
+            if (!$replaced) {
                 $uris[$index] .= (str_contains($uri, '?') ? '&' : '?') . 'readonly=1';
             }
         }
@@ -264,8 +267,8 @@ class PoolConfigurator implements PoolConfiguratorInterface
         }
 
         if (Runtime::isCoroutineEnabled()) {
-            // Coroutine mode: Round-robin across all slaves
-            shuffle($uris);  // Randomize order for load distribution
+            // Shuffle once so the same configured replica is not always at the top.
+            shuffle($uris);
 
             $this->poolManager->create($owner, count($uris) * $slavePoolSize, 'slave');
             // Add each slave multiple times for balanced pooling

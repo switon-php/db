@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Switon\Db\Connection\Adapter;
 
-use JetBrains\PhpStorm\ArrayShape;
 use PDO;
 use Switon\Core\Attribute\Autowired;
 use Switon\Core\PathAliasInterface;
@@ -13,17 +12,21 @@ use Switon\Db\Client;
 use Switon\Db\Exception;
 use Throwable;
 
+use function array_column;
 use function array_keys;
+use function array_values;
 use function explode;
 use function implode;
+use function in_array;
 use function is_array;
-use function is_int;
 use function is_string;
+use function ksort;
 use function parse_url;
 use function str_contains;
 use function str_replace;
 use function str_starts_with;
 use function strtoupper;
+use function trim;
 
 /**
  * SQLite adapter for the DB connection contract.
@@ -57,7 +60,8 @@ class Sqlite extends AbstractConnection
     protected function resolveDsn(string $uri): string
     {
         if (str_starts_with($uri, 'sqlite:///')) {
-            return 'sqlite:' . $this->pathAlias->resolve(substr($uri, 9));
+            $path = explode('?', substr($uri, 9), 2)[0];
+            return 'sqlite:' . $this->pathAlias->resolve($path);
         }
 
         $parts = parse_url($uri);
@@ -91,17 +95,12 @@ class Sqlite extends AbstractConnection
         }
     }
 
-    #[ArrayShape([Client::METADATA_ATTRIBUTES => 'array',
-        Client::METADATA_PRIMARY_KEY => 'array',
-        Client::METADATA_AUTO_INCREMENT_KEY => 'mixed|null',
-        Client::METADATA_INT_TYPE_ATTRIBUTES => 'array'])]
     public function getMetadata(string $table): array
     {
         $fields = $this->query('PRAGMA table_info(' . $this->escapeIdentifier($table) . ')');
 
         $attributes = [];
         $primaryKeys = [];
-        $autoIncrementAttribute = null;
         $intTypes = [];
 
         foreach ($fields as $field) {
@@ -110,17 +109,25 @@ class Sqlite extends AbstractConnection
 
             $attributes[$fieldName] = $type;
 
-            // pk field can be int or string depending on PDO driver version
-            if ($field['pk'] == 1) {
-                $primaryKeys[] = $fieldName;
-            }
-
-            if ($field['pk'] == 1 && $type === 'INTEGER') {
-                $autoIncrementAttribute = $fieldName;
+            // PRAGMA reports the 1-based position within the primary key.
+            $position = (int)$field['pk'];
+            if ($position > 0) {
+                $primaryKeys[$position] = $fieldName;
             }
 
             if (str_contains(strtoupper($type), 'INT')) {
                 $intTypes[] = $fieldName;
+            }
+        }
+
+        ksort($primaryKeys);
+        $primaryKeys = array_values($primaryKeys);
+        $autoIncrementAttribute = null;
+        if (count($primaryKeys) === 1 && strtoupper($attributes[$primaryKeys[0]]) === 'INTEGER') {
+            // A rowid alias has no separate primary-key index. WITHOUT ROWID tables do.
+            $indexes = $this->query('PRAGMA index_list(' . $this->escapeIdentifier($table) . ')');
+            if (!in_array('pk', array_column($indexes, 'origin'), true)) {
+                $autoIncrementAttribute = $primaryKeys[0];
             }
         }
 
@@ -135,7 +142,9 @@ class Sqlite extends AbstractConnection
     public function truncate(string $table): void
     {
         $this->execute('DELETE' . ' FROM ' . $this->escapeIdentifier($table));
-        $this->execute('DELETE' . ' FROM sqlite_sequence WHERE name=:name', ['name' => $table]);
+        if ($this->tableExists('sqlite_sequence')) {
+            $this->execute('DELETE' . ' FROM sqlite_sequence WHERE name=:name', ['name' => trim($table, '[]`"')]);
+        }
     }
 
     public function drop(string $table): void

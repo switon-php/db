@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Switon\Db\Tests\Unit;
 
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Switon\Core\Runtime;
 use Switon\Db\ConnectionInterface;
 use Switon\Db\PoolConfiguration;
@@ -185,6 +186,51 @@ class PoolConfiguratorTest extends TestCase
 
         // Assert
         $this->assertTrue($config->hasSlave);
+    }
+
+    /** @return array<string, array{string, string, string}> */
+    public static function hostLists(): array
+    {
+        return [
+            'individual ports' => ['db1:3306,db2:3307', 'db1:3306', 'db2:3307'],
+            'shared port' => ['db1,db2:3307', 'db1:3307', 'db2:3307'],
+            'default replica port' => ['db1:3306,db2', 'db1:3306', 'db2'],
+        ];
+    }
+
+    #[DataProvider('hostLists')]
+    public function testHostListPreservesConnectionPorts(string $hosts, string $primary, string $replica): void
+    {
+        Runtime::setCoroutineEnabled(false);
+        $pool = $this->createMock(PoolManagerInterface::class);
+        $uris = [];
+        $pool->expects($this->exactly(2))->method('add')->willReturnCallback(
+            static function (object $owner, array $sample, int $size, string $type = 'default') use (&$uris): void {
+                $uris[$type] = $sample[1]['uri'];
+            }
+        );
+
+        $this->createConfigurator($pool)->configure(new stdClass(), "mysql://user@{$hosts}/app");
+
+        $this->assertSame("mysql://user@{$primary}/app", $uris['default']);
+        $this->assertSame("mysql://user@{$replica}/app?readonly=1", $uris['slave']);
+    }
+
+    public function testReplicaOverridesExplicitWritableOptionWithoutChangingPrimary(): void
+    {
+        Runtime::setCoroutineEnabled(false);
+        $pool = $this->createMock(PoolManagerInterface::class);
+        $uris = [];
+        $pool->expects($this->exactly(2))->method('add')->willReturnCallback(
+            static function (object $owner, array $sample, int $size, string $type = 'default') use (&$uris): void {
+                $uris[$type] = $sample[1]['uri'];
+            }
+        );
+
+        $this->createConfigurator($pool)->configure(new stdClass(), 'mysql://db1,db2/app?readonly=0&charset=utf8');
+
+        $this->assertSame('mysql://db1/app?readonly=0&charset=utf8', $uris['default']);
+        $this->assertSame('mysql://db2/app?readonly=1&charset=utf8', $uris['slave']);
     }
 
     public function testConfigureCreatesSlavePoolAndAddsAllSlavesInCoroutineMode(): void

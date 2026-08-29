@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Switon\Db\Tests\Unit;
 
 use PHPUnit\Framework\Attributes\AllowMockObjectsWithoutExpectations;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Switon\Core\ClockInterface;
@@ -103,6 +104,30 @@ class DbCommandTest extends TestCase
         $this->assertSame('mysql://127.0.0.1:3306/app', $captured['uri']);
         $this->assertSame('8.0', $captured['version']);
         $this->assertArrayHasKey('latency_ms', $captured);
+    }
+
+    /** @return list<array{string, string}> */
+    public static function sqliteUris(): array
+    {
+        return [
+            ['sqlite:///var/db/app.db?pool_size=2', 'sqlite:///var/db/app.db'],
+            ['sqlite:/var/db/app.db?prefix=app_', 'sqlite:/var/db/app.db'],
+            ['sqlite::memory:', 'sqlite::memory:'],
+        ];
+    }
+
+    #[DataProvider('sqliteUris')]
+    public function testInfoPreservesSqlitePathsWithoutQueryOptions(string $uri, string $expected): void
+    {
+        $db = $this->createStub(ClientInterface::class);
+        $db->method('fetchAll')->willReturn([[1]]);
+        $db->method('getUri')->willReturn($uri);
+        $this->namedLookup->method('by')->willReturn($db);
+        $this->console->expects($this->once())->method('writeLn')->with(
+            $this->callback(static fn (string $line): bool => json_decode($line, true)['uri'] === $expected)
+        );
+
+        $this->assertSame(0, $this->command->infoAction());
     }
 
     public function testInfoActionReturnsJsonErrorOnFailure(): void

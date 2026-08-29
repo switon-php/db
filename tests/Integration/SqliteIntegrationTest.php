@@ -7,9 +7,11 @@ namespace Switon\Db\Tests\Integration;
 use Switon\Db\Client;
 use Switon\Db\ClientInterface;
 use Switon\Db\Connection\Adapter\Sqlite;
+use Switon\Db\Exception as DbException;
 use Switon\Db\Tests\Fixtures\StubDbClient;
 use Switon\Db\Tests\TestCase;
 use Switon\Di\Factory;
+use PDO;
 
 /**
  * Integration tests for SQLite adapter.
@@ -80,6 +82,24 @@ class SqliteIntegrationTest extends TestCase
         $this->assertSame('alice@test.com', $result[0]['email']);
         // SQLite returns strings for integers
         $this->assertEquals(25, $result[0]['age']);
+    }
+
+    public function testPreparedInsertRecoversAfterUniqueConstraintFailure(): void
+    {
+        $sql = "INSERT INTO test_sqlite (name, email) VALUES ('User', :email)";
+        $this->connection->execute($sql, ['email' => 'first@test.com']);
+
+        try {
+            $this->connection->execute($sql, ['email' => 'first@test.com']);
+            self::fail('The duplicate email should violate the unique constraint.');
+        } catch (DbException $e) {
+            self::assertStringContainsString('UNIQUE constraint failed', $e->getMessage());
+        }
+
+        $this->connection->execute($sql, ['email' => 'second@test.com']);
+        $this->connection->execute($sql, ['email' => 'third@test.com']);
+        $rows = $this->connection->query('SELECT email FROM test_sqlite ORDER BY id');
+        self::assertSame(['first@test.com', 'second@test.com', 'third@test.com'], array_column($rows, 'email'));
     }
 
     /**
@@ -329,6 +349,55 @@ class SqliteIntegrationTest extends TestCase
         $this->connection->execute('INSERT INTO test_sqlite (name, email) VALUES (:name, :email)', ['name' => 'C', 'email' => 'c@test.com']);
         $rows = $this->connection->query('SELECT id FROM test_sqlite WHERE name = :name', ['name' => 'C']);
         $this->assertEquals(1, $rows[0]['id']);
+    }
+
+    public function testAbsoluteFileUriKeepsOptionsOutOfTheFilename(): void
+    {
+        $file = tempnam(sys_get_temp_dir(), 'switon-db-');
+        $this->assertIsString($file);
+        try {
+            $client = $this->make(Client::class, ['uri' => 'sqlite://' . $file . '?pool_size=1']);
+            $client->executeUpdate('CREATE TABLE cities (name TEXT)');
+            $client->executeInsert("INSERT INTO cities VALUES ('Oslo')");
+            $db = new PDO('sqlite:' . $file);
+            $this->assertSame('Oslo', $db->query('SELECT name FROM cities')->fetchColumn());
+        } finally {
+            unlink($file);
+            if (is_file($file . '?pool_size=1')) {
+                unlink($file . '?pool_size=1');
+            }
+        }
+    }
+
+    public function testCompositePrimaryKeyUsesDeclaredOrderWithoutAutoIncrement(): void
+    {
+        $db = $this->make(Sqlite::class, ['uri' => 'sqlite::memory:', 'owner' => $this->poolOwner]);
+        $db->execute('CREATE TABLE memberships (user_id INTEGER, team_id INTEGER, PRIMARY KEY (team_id, user_id))');
+        $metadata = $db->getMetadata('memberships');
+
+        $this->assertSame(['team_id', 'user_id'], $metadata[Client::METADATA_PRIMARY_KEY]);
+        $this->assertNull($metadata[Client::METADATA_AUTO_INCREMENT_KEY]);
+    }
+
+    public function testIntegerPrimaryKeyIsNotGeneratedWithoutRowid(): void
+    {
+        $db = $this->make(Sqlite::class, ['uri' => 'sqlite::memory:', 'owner' => $this->poolOwner]);
+        $db->execute('CREATE TABLE cities (id INTEGER PRIMARY KEY, name TEXT UNIQUE) WITHOUT ROWID');
+
+        $metadata = $db->getMetadata('cities');
+
+        $this->assertSame(['id'], $metadata[Client::METADATA_PRIMARY_KEY]);
+        $this->assertNull($metadata[Client::METADATA_AUTO_INCREMENT_KEY]);
+    }
+
+    public function testTruncateWithoutAnyAutoincrementTable(): void
+    {
+        $db = $this->make(Sqlite::class, ['uri' => 'sqlite::memory:', 'owner' => $this->poolOwner]);
+        $db->execute('CREATE TABLE cities (id INTEGER PRIMARY KEY)');
+        $db->execute('INSERT INTO cities VALUES (1)');
+        $db->truncate('cities');
+
+        $this->assertSame([], $db->query('SELECT * FROM cities'));
     }
 
     /**

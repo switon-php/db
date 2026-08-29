@@ -10,14 +10,19 @@ use Switon\Core\Attribute\Autowired;
 use Switon\Core\ClockInterface;
 use Switon\Core\ConsoleInterface;
 use Switon\Core\FilesystemInterface;
+use Switon\Core\Json;
 use Switon\Db\Client;
 use Switon\Db\ClientInterface;
 use Switon\Di\NamedLookupInterface;
 use Throwable;
 
+use function array_first;
 use function fnmatch;
 use function sort;
 use function sprintf;
+use function str_starts_with;
+use function strcspn;
+use function substr;
 
 /**
  * Database inspection and metadata
@@ -62,18 +67,23 @@ class DbCommand
      */
     protected function buildDisplayUri(string $uri): string
     {
+        // parse_url() rejects SQLite's empty authority and trimming loses absolute paths.
+        if (str_starts_with($uri, 'sqlite:///')) {
+            return substr($uri, 0, strcspn($uri, '?#'));
+        }
+
         $parsed = parse_url($uri);
         $scheme = $parsed['scheme'] ?? '';
         $host = $parsed['host'] ?? '';
         $port = $parsed['port'] ?? null;
-        $path = isset($parsed['path']) ? trim($parsed['path'], '/') : '';
+        $path = $parsed['path'] ?? '';
         if ($scheme === '' && $host === '' && $path === '') {
             return '';
         }
         if ($scheme === 'sqlite' || $host === '') {
-            return $scheme !== '' ? $scheme . ':' . ($path) : $path;
+            return $scheme !== '' ? $scheme . ':' . $path : $path;
         }
-        return $scheme . '://' . $host . ($port !== null ? ':' . $port : '') . ($path !== '' ? '/' . $path : '');
+        return $scheme . '://' . $host . ($port !== null ? ':' . $port : '') . $path;
     }
 
     /**
@@ -139,7 +149,7 @@ class DbCommand
                     'uri' => $displayUri,
                     'version' => $version,
                 ];
-                $this->console->writeLn(json_encode($out, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+                $this->console->writeLn(Json::stringify($out));
                 return 0;
             }
 
@@ -151,10 +161,10 @@ class DbCommand
         } catch (Throwable $e) {
             $name = $connection !== '' ? $connection : 'default';
             if ($json) {
-                $this->console->writeLn(json_encode([
+                $this->console->writeLn(Json::stringify([
                     'error' => $e->getMessage(),
                     'connection' => $name,
-                ], JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+                ]));
                 return 1;
             }
             return $this->console->error('Info failed: {message}', [
@@ -196,7 +206,7 @@ class DbCommand
             if ($errors !== []) {
                 $out['errors'] = $errors;
             }
-            $this->console->writeLn(json_encode($out, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+            $this->console->writeLn(Json::stringify($out));
             return $errors === [] ? 0 : 1;
         }
         if ($rows === []) {
@@ -230,7 +240,6 @@ class DbCommand
                 ];
             }
         }
-        $flags = JSON_UNESCAPED_UNICODE | ($plain ? 0 : JSON_PRETTY_PRINT);
-        $this->console->write(json_encode($result, $flags));
+        $this->console->write(Json::stringify($result, $plain ? 0 : JSON_PRETTY_PRINT));
     }
 }

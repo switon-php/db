@@ -4,7 +4,6 @@ declare(strict_types=1);
 
 namespace Switon\Db\Connection\Adapter;
 
-use JetBrains\PhpStorm\ArrayShape;
 use PDO;
 use Switon\Core\Exception\DsnFormatException;
 use Switon\Core\Exception\PreconditionException;
@@ -40,11 +39,9 @@ class Mssql extends AbstractConnection
     {
         $parts = parse_url($this->uri);
 
-        if ($parts['scheme'] !== 'mssql') {
-            DsnFormatException::raise(
-                'URI {uri} invalid, scheme {scheme} not recognized',
-                ['uri' => $this->uri, 'scheme' => $parts['scheme']]
-            );
+        $scheme = $parts['scheme'] ?? '';
+        if ($scheme !== 'mssql') {
+            DsnFormatException::raise('Invalid SQL Server URI or unsupported scheme "{scheme}"', ['scheme' => $scheme]);
         }
 
         $this->username = $parts['user'] ?? '';
@@ -91,10 +88,6 @@ class Mssql extends AbstractConnection
         }
     }
 
-    #[ArrayShape([Client::METADATA_ATTRIBUTES => 'array',
-        Client::METADATA_PRIMARY_KEY => 'array',
-        Client::METADATA_AUTO_INCREMENT_KEY => 'mixed|null',
-        Client::METADATA_INT_TYPE_ATTRIBUTES => 'array'])]
     public function getMetadata(string $table): array
     {
         $parts = explode('.', str_replace(['[', ']'], '', $table));

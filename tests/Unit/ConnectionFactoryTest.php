@@ -140,6 +140,17 @@ class ConnectionFactoryTest extends TestCase
         $this->assertSame($mockConnection, $result);
     }
 
+    public function testInvokeRoutesSqliteAbsoluteFileUri(): void
+    {
+        $parameters = ['uri' => 'sqlite:///tmp/users.sqlite?pool_size=1'];
+        $adapter = $this->createStub(ConnectionInterface::class);
+        $this->maker->expects($this->once())->method('make')
+            ->with(\Switon\Db\Connection\Adapter\Sqlite::class, $parameters)
+            ->willReturn($adapter);
+
+        $this->assertSame($adapter, ($this->factory)($parameters));
+    }
+
     /**
      * Test that __invoke uses indexed parameter '0' if 'uri' key is missing.
      */
@@ -201,6 +212,19 @@ class ConnectionFactoryTest extends TestCase
 
         // Assert
         $this->assertSame($mockConnection, $result);
+    }
+
+    public function testInvalidUriDoesNotExposeCredentials(): void
+    {
+        foreach (['mysql://user:secret@localhost:99999/db', 'unknown://user:secret@localhost/db'] as $uri) {
+            try {
+                ($this->factory)(['uri' => $uri]);
+                $this->fail('Expected the connection factory to reject this URI.');
+            } catch (Exception $e) {
+                $this->assertStringNotContainsString('secret', $e->getMessage());
+                $this->assertArrayNotHasKey('uri', $e->getContext());
+            }
+        }
     }
 
     /**

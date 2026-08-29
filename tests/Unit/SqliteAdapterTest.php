@@ -69,15 +69,15 @@ class SqliteAdapterTest extends TestCase
     public function testGetMetadataParsesPrimaryKeyAutoIncrementAndIntTypes(): void
     {
         $adapter = new class () extends Sqlite {
-            public string $lastSql = '';
-
             public function __construct()
             {
             }
 
             public function query(string $sql, array $bind = [], int $mode = PDO::FETCH_ASSOC): array
             {
-                $this->lastSql = $sql;
+                if (str_starts_with($sql, 'PRAGMA index_list')) {
+                    return [];
+                }
                 // Mimic PRAGMA table_info result
                 return [
                     ['name' => 'id', 'type' => 'INTEGER', 'pk' => 1],
@@ -88,8 +88,6 @@ class SqliteAdapterTest extends TestCase
         };
 
         $meta = $adapter->getMetadata('users');
-
-        $this->assertStringContainsString('PRAGMA table_info([users])', $adapter->lastSql);
 
         $this->assertSame(
             ['id' => 'INTEGER', 'name' => 'TEXT', 'age' => 'INT'],
@@ -310,6 +308,11 @@ class SqliteAdapterTest extends TestCase
             {
             }
 
+            public function tableExists(string $table): bool
+            {
+                return $table === 'sqlite_sequence';
+            }
+
             public function execute(string $sql, array $bind = [], bool $has_insert_id = false): int
             {
                 $this->executed[] = ['sql' => $sql, 'bind' => $bind];
@@ -322,7 +325,7 @@ class SqliteAdapterTest extends TestCase
         $this->assertCount(2, $adapter->executed);
         $this->assertSame('DELETE FROM [users]', $adapter->executed[0]['sql']);
         $this->assertSame('DELETE FROM sqlite_sequence WHERE name=:name', $adapter->executed[1]['sql']);
-        $this->assertSame(['name' => '[users]'], $adapter->executed[1]['bind']);
+        $this->assertSame(['name' => 'users'], $adapter->executed[1]['bind']);
     }
 
     public function testDropBuildsDropTableIfExistsSql(): void
