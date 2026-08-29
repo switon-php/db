@@ -1062,7 +1062,7 @@ class ClientTest extends TestCase
     public function testDestructorReportsRollbackFailureBeforeUnclosedTransaction(): void
     {
         // A recording dispatcher would retain the transient through DbBegin.
-        $this->container->set(EventDispatcherInterface::class, new class implements EventDispatcherInterface {
+        $this->container->set(EventDispatcherInterface::class, new class () implements EventDispatcherInterface {
             public function dispatch(object $event): object
             {
                 return $event;
