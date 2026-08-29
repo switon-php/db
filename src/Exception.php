@@ -9,7 +9,7 @@ namespace Switon\Db;
  *
  * @see \Switon\Db\Exception\ConnectionException
  * @see \Switon\Db\ClientInterface
- * @see \Switon\Db\TransactionManagerInterface
+ * @see \Switon\Orm\TransactionManagerInterface
  */
 class Exception extends \Switon\Core\Exception
 {

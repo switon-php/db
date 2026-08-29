@@ -10,7 +10,7 @@ use Switon\Db\Exception;
  * Exception when commit/rollback is requested without an active transaction scope.
  *
  * @see \Switon\Db\Exception
- * @see \Switon\Db\TransactionManager
+ * @see \Switon\Orm\TransactionManager
  */
 class NoActiveTransactionException extends Exception
 {
