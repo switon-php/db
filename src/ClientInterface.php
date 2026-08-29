@@ -95,8 +95,8 @@ interface ClientInterface
     /**
      * Execute SELECT query and return all rows.
      *
-     * Uses read routing by default. During a transaction, reads use the pinned
-     * transient transaction client.
+     * A shared client uses the read pool when configured. To read your own
+     * uncommitted writes, call `fetchAll()` on the client that began the transaction.
      *
      * @param string $sql SELECT SQL statement with named parameters (:param)
      * @param array<string, mixed> $bind Parameter values keyed by parameter name (without :)
