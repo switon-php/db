@@ -7,7 +7,7 @@ namespace Switon\Db;
 use Switon\Core\Attribute\AiEntry;
 
 /**
- * Contract for direct SQL execution, prefixed CRUD, and local transaction control in DB clients.
+ * Database client for direct SQL, prefixed CRUD and local transactions.
  *
  * CRUD methods apply the configured prefix to their table argument. In complete SQL
  * statements passed to <code>fetchAll()</code> or <code>execute*</code>, supply the full table name.
@@ -69,7 +69,13 @@ interface ClientInterface
     public function executeInsert(string $sql, array $bind = []): int;
 
     /**
-     * Execute UPDATE SQL statement with parameter binding.
+     * Atomic inventory reservation for a unique SKU and a positive quantity:
+     * <code>
+     * return $this->db->executeUpdate(
+     *     'UPDATE inventory SET stock = stock - :qty WHERE sku = :sku AND stock >= :minimum',
+     *     ['sku' => $sku, 'qty' => $quantity, 'minimum' => $quantity]
+     * ) === 1;
+     * </code>
      *
      * @param string $sql UPDATE SQL statement with named parameters (:param)
      * @param array<string, mixed> $bind Parameter values keyed by parameter name (without :)
